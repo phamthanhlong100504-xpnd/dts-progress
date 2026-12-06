@@ -6,9 +6,15 @@ spring:
     listener:
       auto-startup: ${SPRING_KAFKA_LISTENER_AUTO_STARTUP:true}
 
+springdoc:
+  api-docs:
+    enabled: ${SPRINGDOC_ENABLED:false}
+  swagger-ui:
+    enabled: ${SPRINGDOC_ENABLED:false}
+
 practice:
   service-url: ${PRACTICE_SERVICE_URL:http://dts-practice-service:8087}
 
 progress:
-  internal-key: ${EXAM_PROGRESS_INTERNAL_KEY:dts-internal-secret-progress-2024}
+  internal-key: ${EXAM_PROGRESS_INTERNAL_KEY:}
 

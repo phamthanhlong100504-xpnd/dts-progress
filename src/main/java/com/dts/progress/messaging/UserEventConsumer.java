@@ -1,79 +1,41 @@
 package com.dts.progress.messaging;
 
 import com.dts.progress.dto.event.UserEvent;
-import com.dts.progress.entity.UserProgress;
-import com.dts.progress.repository.UserProgressRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
-import java.util.Optional;
+import java.util.UUID;
 
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class UserEventConsumer {
 
-    private final UserProgressRepository userProgressRepository;
+    private final JdbcTemplate jdbcTemplate;
 
     @KafkaListener(topics = "${spring.kafka.topics.user-events}", groupId = "${spring.kafka.consumer.group-id}")
+    @Transactional
     public void handleUserEvent(UserEvent event) {
-        log.info("Received user event: type={}, userId={}", event.eventType(), event.userId());
-
-        switch (event.eventType()) {
-            case "USER_CREATED" -> handleUserCreated(event);
-            case "USER_UPDATED" -> handleUserUpdated(event);
-            case "USER_DELETED" -> handleUserDeleted(event);
-            default -> log.debug("Ignored user event type: {}", event.eventType());
-        }
-    }
-
-    private void handleUserCreated(UserEvent event) {
-        if (event.userId() == null) {
-            log.warn("User event without userId, skipping");
+        if (event == null || event.eventType() == null) {
+            log.warn("Received null or typeless user event, skipping");
             return;
         }
-        if (userProgressRepository.existsByUserId(event.userId())) {
-            log.debug("UserProgress already exists for userId={}, skipping", event.userId());
+        if (!"USER_DELETED".equals(event.eventType())) {
+            log.debug("Ignored user event type: {}", event.eventType());
             return;
         }
-        UserProgress progress = UserProgress.builder()
-                .userId(event.userId())
-                .username(event.username() != null ? event.username() : "unknown")
-                .build();
-        userProgressRepository.save(progress);
-        log.info("Created UserProgress for userId={}", event.userId());
-    }
-
-    private void handleUserUpdated(UserEvent event) {
-        if (event.userId() == null) {
-            log.warn("User event without userId, skipping");
+        UUID userId = event.userId();
+        if (userId == null) {
+            log.warn("User delete event without userId, skipping");
             return;
         }
-        Optional<UserProgress> existing = userProgressRepository.findByUserId(event.userId());
-        if (existing.isPresent()) {
-            UserProgress progress = existing.get();
-            if (event.username() != null) {
-                progress.setUsername(event.username());
-            }
-            userProgressRepository.save(progress);
-            log.debug("Updated UserProgress for userId={}", event.userId());
-        } else {
-            // Create if not exists (event ordering edge case)
-            handleUserCreated(event);
-        }
-    }
-
-    private void handleUserDeleted(UserEvent event) {
-        if (event.userId() == null) {
-            log.warn("User event without userId, skipping");
-            return;
-        }
-        userProgressRepository.findByUserId(event.userId())
-                .ifPresent(progress -> {
-                    userProgressRepository.delete(progress);
-                    log.info("Deleted UserProgress for userId={}", event.userId());
-                });
+        jdbcTemplate.update("DELETE FROM user_question_progress WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM learning_cursors WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM practice_learning_event_inbox WHERE user_id = ?", userId);
+        log.info("Cleaned up question progress tables for deleted userId={}", userId);
     }
 }

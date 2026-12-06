@@ -32,6 +32,16 @@ import java.util.UUID;
 public class JwtValidationFilter extends OncePerRequestFilter {
 
     private final JwtValidationProperties jwtProperties;
+    private volatile SecretKey cachedSigningKey;
+
+    private SecretKey signingKey() {
+        SecretKey key = cachedSigningKey;
+        if (key == null) {
+            key = Keys.hmacShaKeyFor(Decoders.BASE64.decode(jwtProperties.accessSecret()));
+            cachedSigningKey = key;
+        }
+        return key;
+    }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
@@ -46,9 +56,8 @@ public class JwtValidationFilter extends OncePerRequestFilter {
         String token = authHeader.substring(7);
 
         try {
-            SecretKey key = Keys.hmacShaKeyFor(Decoders.BASE64.decode(jwtProperties.accessSecret()));
             Claims claims = Jwts.parser()
-                    .verifyWith(key)
+                    .verifyWith(signingKey())
                     .requireIssuer(jwtProperties.issuer())
                     .build()
                     .parseSignedClaims(token)

@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class AdminProgressCsvTest {
     @Test void csvDoesNotExecuteSpreadsheetFormula(){
         assertEquals("\"'=malicious\"",AdminProgressCsv.cell("=malicious"));
+        assertEquals("\"'\t=cmd\"",AdminProgressCsv.cell("\t=cmd"));
         assertEquals("\"ab\"\"cd\"",AdminProgressCsv.cell("ab\"cd"));
     }
     @Test void emptyProjectionUsesRealEmptyRows(){

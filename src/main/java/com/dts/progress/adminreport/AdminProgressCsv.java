@@ -10,7 +10,7 @@ public final class AdminProgressCsv {
     public static String cell(Object raw){
         String value=raw==null?"":String.valueOf(raw).replace('\r',' ').replace('\n',' ');
         String leading=value.stripLeading();
-        if(!leading.isEmpty() && "=+-@".indexOf(leading.charAt(0))>=0)value="'"+value;
+        if(!leading.isEmpty() && "=+-@\t".indexOf(leading.charAt(0))>=0)value="'"+value;
         return "\""+value.replace("\"","\"\"")+"\"";
     }
     public static String line(Object... values){

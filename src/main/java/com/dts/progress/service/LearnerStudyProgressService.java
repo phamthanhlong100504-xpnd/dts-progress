@@ -1,24 +1,32 @@
 package com.dts.progress.service;
 
 import com.dts.progress.dto.response.LearnerProgressModels.*;
-import lombok.RequiredArgsConstructor;
+import com.dts.progress.dto.response.LearningBankCatalogResponse;
+import com.dts.progress.exception.BusinessException;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
+@Slf4j
 @Service
-@RequiredArgsConstructor
 public class LearnerStudyProgressService {
 
-    private final JdbcTemplate jdbc;
     private static final String DEFAULT_BANK = "dts-2026-600-v1";
+    private static final int DEFAULT_CRITICAL_COUNT = 60;
+    private static final Duration CATALOG_CACHE_TTL = Duration.ofMinutes(5);
 
-    // Standard theory chapter question counts (A1..B2)
-    private static final Map<Integer, Integer> CHAPTER_COUNTS = Map.of(
+    // Fallback theory chapter question counts when Practice catalog is unavailable
+    private static final Map<Integer, Integer> DEFAULT_CHAPTER_COUNTS = Map.of(
             1, 166,
             2, 26,
             3, 74,
@@ -27,25 +35,46 @@ public class LearnerStudyProgressService {
             6, 184
     );
 
+    private final JdbcTemplate jdbc;
+    private final PracticeLearningBankClient catalogClient;
+    private final Map<String, CachedCatalog> catalogCache = new ConcurrentHashMap<>();
+
+    @Autowired
+    public LearnerStudyProgressService(JdbcTemplate jdbc, PracticeLearningBankClient catalogClient) {
+        this.jdbc = jdbc;
+        this.catalogClient = catalogClient;
+    }
+
+    public LearnerStudyProgressService(JdbcTemplate jdbc) {
+        this(jdbc, null);
+    }
+
     @Transactional(readOnly = true)
     public ChapterOverview getChapterOverview(UUID userId, String licenseClass) {
+        return getChapterOverview(userId, licenseClass, null);
+    }
+
+    @Transactional(readOnly = true)
+    public ChapterOverview getChapterOverview(UUID userId, String licenseClass, String authorization) {
         String license = normalize(licenseClass);
+        CatalogSnapshot catalog = resolveCatalog(license, authorization);
+        String bankVersion = catalog.bankVersion();
 
         Map<Integer, Integer> learnedMap = new HashMap<>();
         jdbc.query("""
             SELECT chapter_id, COUNT(*)
             FROM user_question_progress
-            WHERE user_id = ? AND license_class = ? AND (chapter_learned IS TRUE OR selected_answer IS NOT NULL)
+            WHERE user_id = ? AND license_class = ? AND bank_version = ? AND selected_answer IS NOT NULL
             GROUP BY chapter_id
         """, rs -> {
             learnedMap.put(rs.getInt(1), rs.getInt(2));
-        }, userId, license);
+        }, userId, license, bankVersion);
 
         Map<Integer, LearningCursor> cursorMap = new HashMap<>();
         jdbc.query("""
             SELECT chapter_id, last_question_id, last_studied_at
             FROM learning_cursors
-            WHERE user_id = ? AND license_class = ?
+            WHERE user_id = ? AND license_class = ? AND bank_version = ?
         """, rs -> {
             int ch = rs.getInt(1);
             int qId = rs.getInt(2);
@@ -55,14 +84,15 @@ public class LearnerStudyProgressService {
                     qId > 0 ? qId : null,
                     formatTs(rs.getObject(3, OffsetDateTime.class))
             ));
-        }, userId, license);
+        }, userId, license, bankVersion);
 
         List<ChapterOverviewItem> chapters = new ArrayList<>();
         int totalAll = 0;
         int learnedAll = 0;
 
-        for (int ch = 1; ch <= 6; ch++) {
-            int total = CHAPTER_COUNTS.getOrDefault(ch, 0);
+        for (Map.Entry<Integer, Integer> entry : catalog.chapterCounts().entrySet()) {
+            int ch = entry.getKey();
+            int total = entry.getValue();
             int learned = Math.min(learnedMap.getOrDefault(ch, 0), total);
             totalAll += total;
             learnedAll += learned;
@@ -84,17 +114,24 @@ public class LearnerStudyProgressService {
         }
 
         double totalPct = totalAll > 0 ? Math.round(((double) learnedAll / totalAll) * 1000.0) / 10.0 : 0.0;
-        return new ChapterOverview(license, DEFAULT_BANK, totalAll, learnedAll, totalPct, chapters);
+        return new ChapterOverview(license, bankVersion, totalAll, learnedAll, totalPct, chapters);
     }
 
     @Transactional(readOnly = true)
     public List<LearnedAnswer> getChapterAnswers(UUID userId, String licenseClass, int chapterId) {
+        return getChapterAnswers(userId, licenseClass, chapterId, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<LearnedAnswer> getChapterAnswers(UUID userId, String licenseClass, int chapterId, String authorization) {
+        requirePositive(chapterId, "chapterId");
         String license = normalize(licenseClass);
+        String bankVersion = resolveCatalog(license, authorization).bankVersion();
         return jdbc.query("""
             SELECT question_id, COALESCE(selected_answer, ''), COALESCE(is_correct, false),
                    last_studied_at, last_answered_at
             FROM user_question_progress
-            WHERE user_id = ? AND license_class = ? AND chapter_id = ? AND selected_answer IS NOT NULL
+            WHERE user_id = ? AND license_class = ? AND bank_version = ? AND chapter_id = ? AND selected_answer IS NOT NULL
             ORDER BY question_id ASC
         """, (rs, rowNum) -> new LearnedAnswer(
             rs.getInt(1),
@@ -102,16 +139,23 @@ public class LearnerStudyProgressService {
             rs.getBoolean(3),
             formatTs(rs.getObject(4, OffsetDateTime.class)),
             formatTs(rs.getObject(5, OffsetDateTime.class))
-        ), userId, license, chapterId);
+        ), userId, license, bankVersion, chapterId);
     }
 
     @Transactional(readOnly = true)
     public LearningCursor getChapterCursor(UUID userId, String licenseClass, int chapterId) {
+        return getChapterCursor(userId, licenseClass, chapterId, null);
+    }
+
+    @Transactional(readOnly = true)
+    public LearningCursor getChapterCursor(UUID userId, String licenseClass, int chapterId, String authorization) {
+        requirePositive(chapterId, "chapterId");
         String license = normalize(licenseClass);
+        String bankVersion = resolveCatalog(license, authorization).bankVersion();
         List<LearningCursor> list = jdbc.query("""
             SELECT chapter_id, last_question_id, last_studied_at
             FROM learning_cursors
-            WHERE user_id = ? AND license_class = ? AND chapter_id = ?
+            WHERE user_id = ? AND license_class = ? AND bank_version = ? AND chapter_id = ?
         """, (rs, rowNum) -> {
             int qId = rs.getInt(2);
             return new LearningCursor(
@@ -120,14 +164,22 @@ public class LearnerStudyProgressService {
                 qId > 0 ? qId : null,
                 formatTs(rs.getObject(3, OffsetDateTime.class))
             );
-        }, userId, license, chapterId);
+        }, userId, license, bankVersion, chapterId);
 
         return list.isEmpty() ? new LearningCursor(chapterId, null, null, null) : list.get(0);
     }
 
     @Transactional
     public LearningCursor saveChapterCursor(UUID userId, String licenseClass, int chapterId, int questionId) {
+        return saveChapterCursor(userId, licenseClass, chapterId, questionId, null);
+    }
+
+    @Transactional
+    public LearningCursor saveChapterCursor(UUID userId, String licenseClass, int chapterId, int questionId, String authorization) {
+        requirePositive(chapterId, "chapterId");
+        requirePositive(questionId, "questionId");
         String license = normalize(licenseClass);
+        String bankVersion = resolveCatalog(license, authorization).bankVersion();
         OffsetDateTime now = OffsetDateTime.now();
 
         jdbc.update("""
@@ -136,20 +188,27 @@ public class LearnerStudyProgressService {
             ON CONFLICT (user_id, license_class, bank_version, chapter_id) DO UPDATE SET
                 last_question_id = EXCLUDED.last_question_id,
                 last_studied_at = EXCLUDED.last_studied_at
-        """, userId, license, DEFAULT_BANK, chapterId, questionId, now);
+        """, userId, license, bankVersion, chapterId, questionId, now);
 
         return new LearningCursor(chapterId, questionId, questionId, formatTs(now));
     }
 
     @Transactional(readOnly = true)
     public Bookmarks getChapterBookmarks(UUID userId, String licenseClass, int chapterId) {
+        return getChapterBookmarks(userId, licenseClass, chapterId, null);
+    }
+
+    @Transactional(readOnly = true)
+    public Bookmarks getChapterBookmarks(UUID userId, String licenseClass, int chapterId, String authorization) {
+        requirePositive(chapterId, "chapterId");
         String license = normalize(licenseClass);
+        String bankVersion = resolveCatalog(license, authorization).bankVersion();
         List<Integer> ids = jdbc.queryForList("""
             SELECT question_id
             FROM user_question_progress
-            WHERE user_id = ? AND license_class = ? AND chapter_id = ? AND is_bookmarked IS TRUE
+            WHERE user_id = ? AND license_class = ? AND bank_version = ? AND chapter_id = ? AND is_bookmarked IS TRUE
             ORDER BY question_id ASC
-        """, Integer.class, userId, license, chapterId);
+        """, Integer.class, userId, license, bankVersion, chapterId);
 
         return new Bookmarks(chapterId, license, ids);
     }
@@ -157,17 +216,26 @@ public class LearnerStudyProgressService {
     @Transactional(readOnly = true)
     public List<Integer> getAllBookmarks(UUID userId, String licenseClass) {
         String license = normalize(licenseClass);
+        String bankVersion = resolveCatalog(license, null).bankVersion();
         return jdbc.queryForList("""
             SELECT question_id
             FROM user_question_progress
-            WHERE user_id = ? AND license_class = ? AND is_bookmarked IS TRUE
+            WHERE user_id = ? AND license_class = ? AND bank_version = ? AND is_bookmarked IS TRUE
             ORDER BY question_id ASC
-        """, Integer.class, userId, license);
+        """, Integer.class, userId, license, bankVersion);
     }
 
     @Transactional
     public BookmarkResponse setBookmark(UUID userId, String licenseClass, int chapterId, int questionId, boolean bookmarked) {
+        return setBookmark(userId, licenseClass, chapterId, questionId, bookmarked, null);
+    }
+
+    @Transactional
+    public BookmarkResponse setBookmark(UUID userId, String licenseClass, int chapterId, int questionId, boolean bookmarked, String authorization) {
+        requirePositive(chapterId, "chapterId");
+        requirePositive(questionId, "questionId");
         String license = normalize(licenseClass);
+        String bankVersion = resolveCatalog(license, authorization).bankVersion();
         OffsetDateTime now = OffsetDateTime.now();
 
         jdbc.update("""
@@ -178,7 +246,7 @@ public class LearnerStudyProgressService {
             ON CONFLICT (user_id, license_class, bank_version, question_id) DO UPDATE SET
                 is_bookmarked = EXCLUDED.is_bookmarked,
                 bookmarked_at = CASE WHEN EXCLUDED.is_bookmarked THEN EXCLUDED.bookmarked_at ELSE user_question_progress.bookmarked_at END
-        """, userId, license, DEFAULT_BANK, questionId, chapterId, bookmarked, now, now);
+        """, userId, license, bankVersion, questionId, chapterId, bookmarked, now, now);
 
         return new BookmarkResponse(chapterId, questionId, license, bookmarked);
     }
@@ -188,7 +256,7 @@ public class LearnerStudyProgressService {
             UUID userId, String licenseClass, int chapterId, int questionId,
             String selectedAnswer, boolean isCorrect, String correctAnswer, String explanation
     ) {
-        return recordChapterAnswer(userId, licenseClass, chapterId, questionId, selectedAnswer, isCorrect, correctAnswer, explanation, false);
+        return recordChapterAnswer(userId, licenseClass, chapterId, questionId, selectedAnswer, isCorrect, correctAnswer, explanation, false, null);
     }
 
     @Transactional
@@ -197,7 +265,23 @@ public class LearnerStudyProgressService {
             String selectedAnswer, boolean isCorrect, String correctAnswer, String explanation,
             boolean isCritical
     ) {
+        return recordChapterAnswer(userId, licenseClass, chapterId, questionId, selectedAnswer, isCorrect, correctAnswer, explanation, isCritical, null);
+    }
+
+    @Transactional
+    public AnswerRecordResponse recordChapterAnswer(
+            UUID userId, String licenseClass, int chapterId, int questionId,
+            String selectedAnswer, boolean isCorrect, String correctAnswer, String explanation,
+            boolean isCritical, String authorization
+    ) {
+        requirePositive(chapterId, "chapterId");
+        requirePositive(questionId, "questionId");
         String license = normalize(licenseClass);
+        String sanitizedAnswer = selectedAnswer == null ? "" : selectedAnswer.trim();
+        if (sanitizedAnswer.length() > 10) {
+            throw BusinessException.badRequest("selectedAnswer must be at most 10 characters");
+        }
+        String bankVersion = resolveCatalog(license, authorization).bankVersion();
         OffsetDateTime now = OffsetDateTime.now();
 
         jdbc.update("""
@@ -225,25 +309,33 @@ public class LearnerStudyProgressService {
                 last_wrong_answer = CASE WHEN EXCLUDED.is_correct THEN user_question_progress.last_wrong_answer ELSE EXCLUDED.selected_answer END,
                 last_wrong_at = CASE WHEN EXCLUDED.is_correct THEN user_question_progress.last_wrong_at ELSE EXCLUDED.last_answered_at END,
                 needs_review = NOT EXCLUDED.is_correct
-        """, userId, license, DEFAULT_BANK, questionId, chapterId, isCritical,
-             selectedAnswer, isCorrect, (isCritical && isCorrect), now, now,
-             isCorrect, selectedAnswer,
+        """, userId, license, bankVersion, questionId, chapterId, isCritical,
+             sanitizedAnswer, isCorrect, (isCritical && isCorrect), now, now,
+             isCorrect, sanitizedAnswer,
              isCorrect, now,
              isCorrect);
 
         return new AnswerRecordResponse(
-                questionId, selectedAnswer, isCorrect, correctAnswer, explanation, formatTs(now)
+                questionId, sanitizedAnswer, isCorrect, correctAnswer, explanation, formatTs(now)
         );
     }
 
     @Transactional(readOnly = true)
     public CriticalOverview getCriticalOverview(UUID userId, String licenseClass) {
+        return getCriticalOverview(userId, licenseClass, null);
+    }
+
+    @Transactional(readOnly = true)
+    public CriticalOverview getCriticalOverview(UUID userId, String licenseClass, String authorization) {
         String license = normalize(licenseClass);
+        CatalogSnapshot catalog = resolveCatalog(license, authorization);
+        String bankVersion = catalog.bankVersion();
+
         List<CriticalItem> questions = jdbc.query("""
             SELECT question_id, chapter_id, COALESCE(critical_learned, false),
                    selected_answer, is_correct, last_studied_at
             FROM user_question_progress
-            WHERE user_id = ? AND license_class = ? AND is_critical IS TRUE
+            WHERE user_id = ? AND license_class = ? AND bank_version = ? AND is_critical IS TRUE
             ORDER BY question_id ASC
         """, (rs, rowNum) -> new CriticalItem(
             rs.getInt(1),
@@ -252,14 +344,14 @@ public class LearnerStudyProgressService {
             rs.getString(4),
             rs.getObject(5) != null ? rs.getBoolean(5) : null,
             formatTs(rs.getObject(6, OffsetDateTime.class))
-        ), userId, license);
+        ), userId, license, bankVersion);
 
-        int totalQuestions = 60;
-        int learnedQuestions = (int) questions.stream().filter(CriticalItem::learned).count();
-        double completionPercent = Math.round((double) learnedQuestions / totalQuestions * 100.0);
-        int currentPosition = questions.isEmpty() ? 1 : Math.min(learnedQuestions + 1, totalQuestions);
+        int totalQuestions = catalog.criticalQuestions();
+        int learnedQuestions = Math.min((int) questions.stream().filter(CriticalItem::learned).count(), totalQuestions);
+        double completionPercent = totalQuestions > 0 ? Math.round((double) learnedQuestions / totalQuestions * 100.0) : 0.0;
+        int currentPosition = totalQuestions == 0 ? 0 : (questions.isEmpty() ? 1 : Math.min(learnedQuestions + 1, totalQuestions));
         boolean hasProgress = learnedQuestions > 0;
-        boolean completed = learnedQuestions >= totalQuestions;
+        boolean completed = totalQuestions > 0 && learnedQuestions >= totalQuestions;
         String lastStudiedAt = questions.stream()
                 .map(CriticalItem::lastStudiedAt)
                 .filter(Objects::nonNull)
@@ -272,7 +364,7 @@ public class LearnerStudyProgressService {
                 learnedQuestions,
                 totalQuestions,
                 learnedQuestions,
-                totalQuestions - learnedQuestions,
+                Math.max(0, totalQuestions - learnedQuestions),
                 completionPercent,
                 currentPosition,
                 hasProgress,
@@ -284,12 +376,18 @@ public class LearnerStudyProgressService {
 
     @Transactional(readOnly = true)
     public WrongOverview getWrongOverview(UUID userId, String licenseClass) {
+        return getWrongOverview(userId, licenseClass, null);
+    }
+
+    @Transactional(readOnly = true)
+    public WrongOverview getWrongOverview(UUID userId, String licenseClass, String authorization) {
         String license = normalize(licenseClass);
+        String bankVersion = resolveCatalog(license, authorization).bankVersion();
         List<WrongItem> questions = jdbc.query("""
             SELECT question_id, chapter_id, COALESCE(is_critical, false),
                    COALESCE(last_wrong_answer, ''), last_wrong_at, last_answered_at
             FROM user_question_progress
-            WHERE user_id = ? AND license_class = ? AND needs_review IS TRUE
+            WHERE user_id = ? AND license_class = ? AND bank_version = ? AND needs_review IS TRUE
             ORDER BY last_wrong_at DESC NULLS LAST
         """, (rs, rowNum) -> new WrongItem(
             rs.getInt(1),
@@ -298,7 +396,7 @@ public class LearnerStudyProgressService {
             rs.getString(4),
             formatTs(rs.getObject(5, OffsetDateTime.class)),
             formatTs(rs.getObject(6, OffsetDateTime.class))
-        ), userId, license);
+        ), userId, license, bankVersion);
 
         int totalWrong = questions.size();
         boolean hasWrong = totalWrong > 0;
@@ -312,11 +410,66 @@ public class LearnerStudyProgressService {
         );
     }
 
+    private CatalogSnapshot resolveCatalog(String license, String authorization) {
+        Instant now = Instant.now();
+        CachedCatalog cached = catalogCache.get(license);
+        if (cached != null && cached.expiresAt().isAfter(now)) {
+            return cached.snapshot();
+        }
+        if (catalogClient != null && authorization != null && authorization.startsWith("Bearer ")) {
+            try {
+                LearningBankCatalogResponse response = catalogClient.get(license, authorization);
+                if (response != null && response.chapters() != null && !response.chapters().isEmpty()) {
+                    Map<Integer, Integer> counts = new LinkedHashMap<>();
+                    for (LearningBankCatalogResponse.Chapter ch : response.chapters()) {
+                        counts.put(ch.chapterId(), ch.totalQuestions());
+                    }
+                    CatalogSnapshot snapshot = new CatalogSnapshot(
+                            response.bankVersion(),
+                            response.criticalQuestions(),
+                            Collections.unmodifiableMap(counts)
+                    );
+                    catalogCache.put(license, new CachedCatalog(snapshot, now.plus(CATALOG_CACHE_TTL)));
+                    return snapshot;
+                }
+            } catch (BusinessException ex) {
+                if (ex.getStatus() == HttpStatus.BAD_REQUEST || ex.getStatus() == HttpStatus.FORBIDDEN) {
+                    throw ex;
+                }
+                log.warn("Practice catalog unavailable for license {}, falling back to cached/default counts: {}",
+                        license, ex.getMessage());
+            } catch (RuntimeException ex) {
+                log.warn("Failed to resolve Practice catalog for license {}, falling back: {}",
+                        license, ex.getMessage());
+            }
+        }
+        if (cached != null) {
+            return cached.snapshot();
+        }
+        return new CatalogSnapshot(DEFAULT_BANK, DEFAULT_CRITICAL_COUNT, new TreeMap<>(DEFAULT_CHAPTER_COUNTS));
+    }
+
+    private static void requirePositive(int value, String field) {
+        if (value < 1) {
+            throw BusinessException.badRequest(field + " must be positive");
+        }
+    }
+
     private static String normalize(String licenseClass) {
-        return licenseClass == null ? "B2" : licenseClass.trim().toUpperCase(Locale.ROOT);
+        if (licenseClass == null || licenseClass.isBlank()) {
+            return "B2";
+        }
+        String normalized = licenseClass.trim().toUpperCase(Locale.ROOT);
+        if (!normalized.matches("[A-Z0-9]{1,10}")) {
+            throw BusinessException.badRequest("Invalid licenseClass");
+        }
+        return normalized;
     }
 
     private static String formatTs(OffsetDateTime ts) {
         return ts == null ? null : ts.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
     }
+
+    private record CatalogSnapshot(String bankVersion, int criticalQuestions, Map<Integer, Integer> chapterCounts) {}
+    private record CachedCatalog(CatalogSnapshot snapshot, Instant expiresAt) {}
 }

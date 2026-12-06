@@ -26,7 +26,7 @@
   jpa:
     database-platform: org.hibernate.dialect.PostgreSQLDialect
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
     show-sql: false
     properties:
       hibernate:
@@ -85,8 +85,10 @@ management:
 springdoc:
   api-docs:
     path: /api-docs
+    enabled: ${SPRINGDOC_ENABLED:true}
   swagger-ui:
     path: /swagger-ui.html
+    enabled: ${SPRINGDOC_ENABLED:true}
     tags-sorter: alpha
     operations-sorter: method
 
@@ -100,5 +102,5 @@ eureka:
 practice:
   service-url: ${PRACTICE_SERVICE_URL:http://localhost:8087}
 progress:
-  internal-key: ${EXAM_PROGRESS_INTERNAL_KEY:dts-internal-secret-progress-2024}
+  internal-key: ${EXAM_PROGRESS_INTERNAL_KEY:}
 

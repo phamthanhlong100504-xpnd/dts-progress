@@ -1,20 +1,27 @@
 package com.dts.progress.controller;
 
+import com.dts.progress.dto.request.RecordChapterAnswerRequest;
+import com.dts.progress.dto.request.SaveChapterCursorRequest;
+import com.dts.progress.dto.request.SetBookmarkRequest;
 import com.dts.progress.dto.response.ApiResponse;
 import com.dts.progress.dto.response.LearnerProgressModels.*;
+import com.dts.progress.exception.BusinessException;
 import com.dts.progress.security.JwtUserDetails;
 import com.dts.progress.service.LearnerStudyProgressService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
-import java.util.Map;
 
+@Validated
 @RestController
 @RequestMapping
 @RequiredArgsConstructor
@@ -30,9 +37,10 @@ public class LearnerStudyProgressController {
     @Operation(summary = "Lấy tổng quan tiến độ học 6 chương lý thuyết")
     public ApiResponse<ChapterOverview> getChapterOverview(
             @AuthenticationPrincipal JwtUserDetails user,
-            @RequestParam(defaultValue = "B2") String licenseClass
+            @RequestParam(defaultValue = "B2") String licenseClass,
+            @RequestHeader(value = "Authorization", required = false) String authorization
     ) {
-        return ApiResponse.ok(progressService.getChapterOverview(user.userId(), licenseClass));
+        return ApiResponse.ok(progressService.getChapterOverview(user.userId(), licenseClass, authorization));
     }
 
     // 1. Chapter learned answers
@@ -41,10 +49,11 @@ public class LearnerStudyProgressController {
     @Operation(summary = "Lấy danh sách các câu đã làm trong chương")
     public ApiResponse<List<LearnedAnswer>> getChapterAnswers(
             @AuthenticationPrincipal JwtUserDetails user,
-            @PathVariable int chapterId,
-            @RequestParam(defaultValue = "B2") String licenseClass
+            @PathVariable @Min(1) int chapterId,
+            @RequestParam(defaultValue = "B2") String licenseClass,
+            @RequestHeader(value = "Authorization", required = false) String authorization
     ) {
-        return ApiResponse.ok(progressService.getChapterAnswers(user.userId(), licenseClass, chapterId));
+        return ApiResponse.ok(progressService.getChapterAnswers(user.userId(), licenseClass, chapterId, authorization));
     }
 
     @PostMapping({"/api/v1/progress/chapters/{chapterId}/answers", "/api/v1/learning/chapters/{chapterId}/answers"})
@@ -52,20 +61,19 @@ public class LearnerStudyProgressController {
     @Operation(summary = "Ghi nhận kết quả trả lời câu hỏi khi học chương")
     public ApiResponse<AnswerRecordResponse> recordChapterAnswer(
             @AuthenticationPrincipal JwtUserDetails user,
-            @PathVariable int chapterId,
-            @RequestBody Map<String, Object> body
+            @PathVariable @Min(1) int chapterId,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @Valid @RequestBody RecordChapterAnswerRequest body
     ) {
-        String license = body.containsKey("licenseClass") ? String.valueOf(body.get("licenseClass")) : "B2";
-        int questionId = ((Number) body.get("questionId")).intValue();
-        String selectedAnswer = String.valueOf(body.getOrDefault("selectedAnswer", ""));
-        boolean isCorrect = Boolean.TRUE.equals(body.get("isCorrect"));
-        String correctAnswer = String.valueOf(body.getOrDefault("correctAnswer", ""));
-        String explanation = body.containsKey("explanation") && body.get("explanation") != null
-                ? String.valueOf(body.get("explanation")) : null;
-        boolean isCritical = Boolean.TRUE.equals(body.get("isCritical"));
+        String license = body.licenseClass() != null ? body.licenseClass() : "B2";
+        String selectedAnswer = body.selectedAnswer() != null ? body.selectedAnswer() : "";
+        boolean isCorrect = Boolean.TRUE.equals(body.isCorrect());
+        String correctAnswer = body.correctAnswer() != null ? body.correctAnswer() : "";
+        boolean isCritical = Boolean.TRUE.equals(body.isCritical());
 
         return ApiResponse.ok(progressService.recordChapterAnswer(
-                user.userId(), license, chapterId, questionId, selectedAnswer, isCorrect, correctAnswer, explanation, isCritical
+                user.userId(), license, chapterId, body.questionId(),
+                selectedAnswer, isCorrect, correctAnswer, body.explanation(), isCritical, authorization
         ));
     }
 
@@ -75,10 +83,11 @@ public class LearnerStudyProgressController {
     @Operation(summary = "Lấy vị trí câu hỏi đang học dở trong chương")
     public ApiResponse<LearningCursor> getChapterCursor(
             @AuthenticationPrincipal JwtUserDetails user,
-            @PathVariable int chapterId,
-            @RequestParam(defaultValue = "B2") String licenseClass
+            @PathVariable @Min(1) int chapterId,
+            @RequestParam(defaultValue = "B2") String licenseClass,
+            @RequestHeader(value = "Authorization", required = false) String authorization
     ) {
-        return ApiResponse.ok(progressService.getChapterCursor(user.userId(), licenseClass, chapterId));
+        return ApiResponse.ok(progressService.getChapterCursor(user.userId(), licenseClass, chapterId, authorization));
     }
 
     @PutMapping({"/api/v1/progress/chapters/{chapterId}/cursor", "/api/v1/learning/chapters/{chapterId}/cursor"})
@@ -86,12 +95,12 @@ public class LearnerStudyProgressController {
     @Operation(summary = "Lưu vị trí câu hỏi đang học dở trong chương")
     public ApiResponse<LearningCursor> saveChapterCursor(
             @AuthenticationPrincipal JwtUserDetails user,
-            @PathVariable int chapterId,
-            @RequestBody Map<String, Object> body
+            @PathVariable @Min(1) int chapterId,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @Valid @RequestBody SaveChapterCursorRequest body
     ) {
-        String license = body.containsKey("licenseClass") ? String.valueOf(body.get("licenseClass")) : "B2";
-        int questionId = ((Number) body.get("questionId")).intValue();
-        return ApiResponse.ok(progressService.saveChapterCursor(user.userId(), license, chapterId, questionId));
+        String license = body.licenseClass() != null ? body.licenseClass() : "B2";
+        return ApiResponse.ok(progressService.saveChapterCursor(user.userId(), license, chapterId, body.questionId(), authorization));
     }
 
     // 3. Chapter bookmarks
@@ -100,10 +109,11 @@ public class LearnerStudyProgressController {
     @Operation(summary = "Lấy danh sách câu hỏi đã bookmark trong chương")
     public ApiResponse<Bookmarks> getChapterBookmarks(
             @AuthenticationPrincipal JwtUserDetails user,
-            @PathVariable int chapterId,
-            @RequestParam(defaultValue = "B2") String licenseClass
+            @PathVariable @Min(1) int chapterId,
+            @RequestParam(defaultValue = "B2") String licenseClass,
+            @RequestHeader(value = "Authorization", required = false) String authorization
     ) {
-        return ApiResponse.ok(progressService.getChapterBookmarks(user.userId(), licenseClass, chapterId));
+        return ApiResponse.ok(progressService.getChapterBookmarks(user.userId(), licenseClass, chapterId, authorization));
     }
 
     @PutMapping({
@@ -116,14 +126,19 @@ public class LearnerStudyProgressController {
     @Operation(summary = "Đánh dấu hoặc bỏ đánh dấu câu hỏi")
     public ApiResponse<BookmarkResponse> setBookmark(
             @AuthenticationPrincipal JwtUserDetails user,
-            @PathVariable int chapterId,
+            @PathVariable @Min(1) int chapterId,
             @PathVariable(required = false) Integer questionId,
-            @RequestBody Map<String, Object> body
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @Valid @RequestBody SetBookmarkRequest body
     ) {
-        String license = body.containsKey("licenseClass") ? String.valueOf(body.get("licenseClass")) : "B2";
-        int targetQuestionId = questionId != null ? questionId : ((Number) body.get("questionId")).intValue();
-        boolean bookmarked = Boolean.TRUE.equals(body.get("bookmarked"));
-        return ApiResponse.ok(progressService.setBookmark(user.userId(), license, chapterId, targetQuestionId, bookmarked));
+        Integer targetQuestionId = questionId != null ? questionId : body.questionId();
+        if (targetQuestionId == null || targetQuestionId < 1) {
+            throw BusinessException.badRequest("questionId must be positive");
+        }
+        String license = body.licenseClass() != null ? body.licenseClass() : "B2";
+        return ApiResponse.ok(progressService.setBookmark(
+                user.userId(), license, chapterId, targetQuestionId, body.bookmarked(), authorization
+        ));
     }
 
     // 4. Critical progress
@@ -137,9 +152,10 @@ public class LearnerStudyProgressController {
     @Operation(summary = "Lấy danh sách và tiến độ 60 câu điểm liệt")
     public ApiResponse<CriticalOverview> getCriticalOverview(
             @AuthenticationPrincipal JwtUserDetails user,
-            @RequestParam(defaultValue = "B2") String licenseClass
+            @RequestParam(defaultValue = "B2") String licenseClass,
+            @RequestHeader(value = "Authorization", required = false) String authorization
     ) {
-        return ApiResponse.ok(progressService.getCriticalOverview(user.userId(), licenseClass));
+        return ApiResponse.ok(progressService.getCriticalOverview(user.userId(), licenseClass, authorization));
     }
 
     // 5. Wrong questions
@@ -151,9 +167,10 @@ public class LearnerStudyProgressController {
     @Operation(summary = "Lấy tổng quan các câu làm sai cần ôn lại")
     public ApiResponse<WrongOverview> getWrongOverview(
             @AuthenticationPrincipal JwtUserDetails user,
-            @RequestParam(defaultValue = "B2") String licenseClass
+            @RequestParam(defaultValue = "B2") String licenseClass,
+            @RequestHeader(value = "Authorization", required = false) String authorization
     ) {
-        return ApiResponse.ok(progressService.getWrongOverview(user.userId(), licenseClass));
+        return ApiResponse.ok(progressService.getWrongOverview(user.userId(), licenseClass, authorization));
     }
 
     @GetMapping({
@@ -164,8 +181,9 @@ public class LearnerStudyProgressController {
     @Operation(summary = "Lấy danh sách các câu làm sai cần ôn lại")
     public ApiResponse<List<WrongItem>> getWrongQuestionsList(
             @AuthenticationPrincipal JwtUserDetails user,
-            @RequestParam(defaultValue = "B2") String licenseClass
+            @RequestParam(defaultValue = "B2") String licenseClass,
+            @RequestHeader(value = "Authorization", required = false) String authorization
     ) {
-        return ApiResponse.ok(progressService.getWrongOverview(user.userId(), licenseClass).questions());
+        return ApiResponse.ok(progressService.getWrongOverview(user.userId(), licenseClass, authorization).questions());
     }
 }

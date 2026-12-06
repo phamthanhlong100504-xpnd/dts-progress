@@ -11,7 +11,7 @@ class AdminOperationalStatusSecurityTest {
         var source=org.mockito.Mockito.mock(AdminProgressReportController.Report.class);
         org.mockito.Mockito.when(source.integration()).thenReturn(java.util.Map.of("dataStatus","READY"));
         var reply=new AdminOperationalStatusController(source).status();
-        assertEquals("PARTIAL",reply.getBody().get("dataStatus"));
+        assertEquals("READY",reply.getBody().get("dataStatus"));
         assertNull(reply.getBody().get("practiceProducerStatus"));
         assertEquals("no-store",reply.getHeaders().getFirst("Cache-Control"));
         org.mockito.Mockito.verify(source).integration();

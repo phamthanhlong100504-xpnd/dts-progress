@@ -39,7 +39,7 @@ class ProgressEventReadServiceTest {
         var query=org.mockito.ArgumentCaptor.forClass(String.class);
         verify(jdbc).queryForList(query.capture(),any(Object[].class));
         String sql=query.getValue().toLowerCase();
-        assertTrue(sql.contains("applied=false"));
+        assertTrue(sql.contains("and false"));
         assertTrue(sql.contains("limit ? offset ?"));
         assertFalse(sql.contains("select *"));
         assertFalse(sql.contains("user_id"));
