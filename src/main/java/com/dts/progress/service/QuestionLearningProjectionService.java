@@ -48,6 +48,9 @@ public class QuestionLearningProjectionService {
         }
         Boolean isCorrect = event.isCorrect();
         boolean recordWrongSnapshot = sanitizedAnswer != null && Boolean.FALSE.equals(isCorrect);
+        boolean clearReview = review && Boolean.FALSE.equals(event.needsReview());
+        boolean flagReview = Boolean.TRUE.equals(event.needsReview());
+        long reviewVersion = (review || flagReview) ? event.eventSequence() : 0L;
 
         jdbcTemplate.update("""
                 INSERT INTO user_question_progress (
@@ -70,7 +73,11 @@ public class QuestionLearningProjectionService {
                         ELSE user_question_progress.critical_learned END,
                     needs_review = CASE
                         WHEN EXCLUDED.review_version > user_question_progress.review_version
-                        THEN EXCLUDED.needs_review
+                        THEN CASE
+                            WHEN ? THEN FALSE
+                            WHEN ? THEN TRUE
+                            ELSE user_question_progress.needs_review
+                        END
                         ELSE user_question_progress.needs_review END,
                     last_studied_at = CASE
                         WHEN EXCLUDED.chapter_version > user_question_progress.chapter_version
@@ -137,17 +144,19 @@ public class QuestionLearningProjectionService {
                 event.questionId(), event.chapterId(), event.critical(),
                 chapter && Boolean.TRUE.equals(event.learned()),
                 critical && Boolean.TRUE.equals(event.learned()),
-                review && Boolean.TRUE.equals(event.needsReview()),
+                flagReview,
                 chapter ? event.eventSequence() : 0L,
                 critical ? event.eventSequence() : 0L,
-                review ? event.eventSequence() : 0L,
+                reviewVersion,
                 review ? null : studiedAt,
                 review ? studiedAt : null,
                 sanitizedAnswer,
                 isCorrect,
                 sanitizedAnswer != null ? studiedAt : null,
                 recordWrongSnapshot ? sanitizedAnswer : null,
-                recordWrongSnapshot ? studiedAt : null
+                recordWrongSnapshot ? studiedAt : null,
+                clearReview,
+                flagReview
         );
     }
 
@@ -168,7 +177,7 @@ public class QuestionLearningProjectionService {
                      || "REVIEW".equals(event.dimension()))
                 || ("REVIEW".equals(event.dimension())
                     ? event.needsReview() == null || event.learned() != null
-                    : event.learned() == null || event.needsReview() != null)) {
+                    : event.learned() == null || Boolean.FALSE.equals(event.needsReview()))) {
             throw BusinessException.badRequest(
                     "Invalid Practice question progress event"
             );

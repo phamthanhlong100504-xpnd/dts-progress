@@ -331,7 +331,7 @@ public class LearnerStudyProgressService {
             ON CONFLICT (user_id, license_class, bank_version, question_id) DO UPDATE SET
                 is_critical = CASE WHEN user_question_progress.is_critical IS TRUE THEN TRUE ELSE EXCLUDED.is_critical END,
                 critical_learned = CASE WHEN (user_question_progress.is_critical IS TRUE OR EXCLUDED.is_critical IS TRUE)
-                                        THEN (EXCLUDED.is_correct OR user_question_progress.critical_learned)
+                                        THEN TRUE
                                         ELSE user_question_progress.critical_learned END,
                 selected_answer = EXCLUDED.selected_answer,
                 is_correct = EXCLUDED.is_correct,
@@ -340,9 +340,9 @@ public class LearnerStudyProgressService {
                 last_studied_at = EXCLUDED.last_studied_at,
                 last_wrong_answer = CASE WHEN EXCLUDED.is_correct THEN user_question_progress.last_wrong_answer ELSE EXCLUDED.selected_answer END,
                 last_wrong_at = CASE WHEN EXCLUDED.is_correct THEN user_question_progress.last_wrong_at ELSE EXCLUDED.last_answered_at END,
-                needs_review = NOT EXCLUDED.is_correct
+                needs_review = CASE WHEN NOT EXCLUDED.is_correct THEN TRUE ELSE user_question_progress.needs_review END
         """, userId, license, bankVersion, questionId, chapterId, isCritical,
-             sanitizedAnswer, isCorrect, (isCritical && isCorrect), now, now,
+             sanitizedAnswer, isCorrect, isCritical, now, now,
              isCorrect, sanitizedAnswer,
              isCorrect, now,
              isCorrect);
@@ -364,7 +364,8 @@ public class LearnerStudyProgressService {
         String bankVersion = catalog.bankVersion();
 
         List<CriticalItem> questions = jdbc.query("""
-            SELECT question_id, chapter_id, COALESCE(critical_learned, false),
+            SELECT question_id, chapter_id,
+                   (COALESCE(critical_learned, false) OR selected_answer IS NOT NULL OR COALESCE(chapter_learned, false)) AS learned,
                    selected_answer, is_correct, last_studied_at
             FROM user_question_progress
             WHERE user_id = ? AND license_class = ? AND bank_version = ? AND is_critical IS TRUE
