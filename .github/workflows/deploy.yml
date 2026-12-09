@@ -88,6 +88,7 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           password: ${{ secrets.VPS_PASSWORD }}
+          command_timeout: 20m
           envs: DB_PASSWORD,JWT_ACCESS_SECRET,KAFKA_HOST,GITHUB_TOKEN,EXAM_PROGRESS_INTERNAL_KEY
           script: |
             docker network create dts-network || true
