@@ -1,5 +1,6 @@
 package com.dts.progress.service;
 
+import com.dts.progress.dto.response.LearnerProgressModels.BookmarksOverview;
 import com.dts.progress.dto.response.LearnerProgressModels.ChapterOverview;
 import com.dts.progress.dto.response.LearnerProgressModels.CriticalOverview;
 import com.dts.progress.dto.response.LearningBankCatalogResponse;
@@ -93,5 +94,41 @@ class LearnerStudyProgressServiceTest {
     void rejectsMalformedLicenseClass() {
         UUID userId = UUID.randomUUID();
         assertThrows(BusinessException.class, () -> service.getChapterOverview(userId, "B2; DROP TABLE"));
+    }
+
+    @Test
+    void returnsBookmarkedQuestionsGroupedByChapter() {
+        UUID userId = UUID.randomUUID();
+        LearningBankCatalogResponse catalog = new LearningBankCatalogResponse(
+                "B",
+                "dts-2026-600-v1",
+                600,
+                60,
+                List.of(new LearningBankCatalogResponse.Chapter(1, "Chương 1", 180, 20))
+        );
+        when(catalogClient.get("B", "Bearer tok")).thenReturn(catalog);
+        when(jdbc.query(
+                argThat((String sql) -> sql != null && sql.contains("is_bookmarked IS TRUE")),
+                any(RowMapper.class),
+                eq(userId),
+                eq("B"),
+                eq("dts-2026-600-v1")
+        )).thenReturn(List.of(
+                new com.dts.progress.dto.response.LearnerProgressModels.BookmarkedQuestionItem(
+                        12, 1, false, "A", true, "2026-12-09T02:00:00Z", "2026-12-09T01:55:00Z"
+                ),
+                new com.dts.progress.dto.response.LearnerProgressModels.BookmarkedQuestionItem(
+                        45, 3, true, null, null, "2026-12-09T01:50:00Z", null
+                )
+        ));
+
+        BookmarksOverview overview = service.getBookmarksOverview(userId, "b", "Bearer tok");
+
+        assertEquals("B", overview.licenseClass());
+        assertEquals(2, overview.totalBookmarkedQuestions());
+        assertTrue(overview.hasBookmarkedQuestions());
+        assertEquals(2, overview.byChapter().size());
+        assertEquals(1, overview.byChapter().get(0).chapterId());
+        assertEquals(1, overview.byChapter().get(0).count());
     }
 }

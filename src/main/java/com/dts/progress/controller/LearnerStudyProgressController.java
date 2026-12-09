@@ -186,4 +186,33 @@ public class LearnerStudyProgressController {
     ) {
         return ApiResponse.ok(progressService.getWrongOverview(user.userId(), licenseClass, authorization).questions());
     }
+
+    // 6. All bookmarked questions across chapters
+    @GetMapping({
+            "/api/v1/progress/bookmarks/overview",
+            "/api/v1/questions/bookmarks/overview"
+    })
+    @PreAuthorize("hasAuthority('PERM_progress:read')")
+    @Operation(summary = "Lấy tổng quan các câu hỏi lý thuyết đã đánh dấu")
+    public ApiResponse<BookmarksOverview> getBookmarksOverview(
+            @AuthenticationPrincipal JwtUserDetails user,
+            @RequestParam(defaultValue = "B2") String licenseClass,
+            @RequestHeader(value = "Authorization", required = false) String authorization
+    ) {
+        return ApiResponse.ok(progressService.getBookmarksOverview(user.userId(), licenseClass, authorization));
+    }
+
+    @GetMapping({
+            "/api/v1/progress/bookmarks",
+            "/api/v1/questions/bookmarks"
+    })
+    @PreAuthorize("hasAuthority('PERM_progress:read')")
+    @Operation(summary = "Lấy danh sách các câu hỏi lý thuyết đã đánh dấu")
+    public ApiResponse<List<BookmarkedQuestionItem>> getBookmarkedQuestionsList(
+            @AuthenticationPrincipal JwtUserDetails user,
+            @RequestParam(defaultValue = "B2") String licenseClass,
+            @RequestHeader(value = "Authorization", required = false) String authorization
+    ) {
+        return ApiResponse.ok(progressService.getBookmarksOverview(user.userId(), licenseClass, authorization).questions());
+    }
 }

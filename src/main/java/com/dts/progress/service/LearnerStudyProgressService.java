@@ -225,6 +225,38 @@ public class LearnerStudyProgressService {
         """, Integer.class, userId, license, bankVersion);
     }
 
+    @Transactional(readOnly = true)
+    public BookmarksOverview getBookmarksOverview(UUID userId, String licenseClass, String authorization) {
+        String license = normalize(licenseClass);
+        String bankVersion = resolveCatalog(license, authorization).bankVersion();
+        List<BookmarkedQuestionItem> questions = jdbc.query("""
+            SELECT question_id, chapter_id, COALESCE(is_critical, false),
+                   selected_answer, is_correct, bookmarked_at, last_answered_at
+            FROM user_question_progress
+            WHERE user_id = ? AND license_class = ? AND bank_version = ? AND is_bookmarked IS TRUE
+            ORDER BY bookmarked_at DESC NULLS LAST, question_id ASC
+        """, (rs, rowNum) -> new BookmarkedQuestionItem(
+            rs.getInt(1),
+            rs.getInt(2),
+            rs.getBoolean(3),
+            rs.getString(4),
+            rs.getObject(5) != null ? rs.getBoolean(5) : null,
+            formatTs(rs.getObject(6, OffsetDateTime.class)),
+            formatTs(rs.getObject(7, OffsetDateTime.class))
+        ), userId, license, bankVersion);
+
+        Map<Integer, Integer> countsByChapter = new TreeMap<>();
+        for (BookmarkedQuestionItem item : questions) {
+            countsByChapter.merge(item.chapterId(), 1, Integer::sum);
+        }
+        List<BookmarkChapterCount> byChapter = countsByChapter.entrySet().stream()
+                .map(entry -> new BookmarkChapterCount(entry.getKey(), entry.getValue()))
+                .toList();
+
+        int total = questions.size();
+        return new BookmarksOverview(license, total, total > 0, byChapter, questions);
+    }
+
     @Transactional
     public BookmarkResponse setBookmark(UUID userId, String licenseClass, int chapterId, int questionId, boolean bookmarked) {
         return setBookmark(userId, licenseClass, chapterId, questionId, bookmarked, null);

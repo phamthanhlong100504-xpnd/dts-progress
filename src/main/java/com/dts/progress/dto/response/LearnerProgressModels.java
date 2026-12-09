@@ -103,4 +103,27 @@ public final class LearnerProgressModels {
             String explanation,
             String answeredAt
     ) {}
+
+    public record BookmarkedQuestionItem(
+            int questionId,
+            int chapterId,
+            boolean isCritical,
+            String selectedAnswer,
+            Boolean isCorrect,
+            String bookmarkedAt,
+            String lastAnsweredAt
+    ) {}
+
+    public record BookmarkChapterCount(
+            int chapterId,
+            int count
+    ) {}
+
+    public record BookmarksOverview(
+            String licenseClass,
+            int totalBookmarkedQuestions,
+            boolean hasBookmarkedQuestions,
+            List<BookmarkChapterCount> byChapter,
+            List<BookmarkedQuestionItem> questions
+    ) {}
 }

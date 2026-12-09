@@ -80,4 +80,14 @@ public class PracticeQuestionProgressIngressController {
         internalKeyValidator.validate(providedKey);
         return ApiResponse.ok(progressService.getAllBookmarks(userId, licenseClass));
     }
+
+    @GetMapping("/users/{userId}/chapters/overview")
+    public ApiResponse<LearnerProgressModels.ChapterOverview> getChapterOverview(
+            @RequestHeader(value = "X-DTS-Internal-Key", required = false) String providedKey,
+            @PathVariable UUID userId,
+            @RequestParam(defaultValue = "B2") String licenseClass
+    ) {
+        internalKeyValidator.validate(providedKey);
+        return ApiResponse.ok(progressService.getChapterOverview(userId, licenseClass));
+    }
 }

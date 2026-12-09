@@ -4,24 +4,41 @@ import com.dts.progress.dto.response.LearningBankCatalogResponse;
 import com.dts.progress.dto.response.LearningOverviewResponse;
 import com.dts.progress.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class LearningOverviewService {
 
+    private static final String DEFAULT_BANK = "dts-2026-600-v1";
+    private static final Duration CATALOG_CACHE_TTL = Duration.ofMinutes(5);
+    private static final List<LearningBankCatalogResponse.Chapter> DEFAULT_CHAPTERS = List.of(
+            new LearningBankCatalogResponse.Chapter(1, "Quy định chung và quy tắc giao thông đường bộ", 166, 20),
+            new LearningBankCatalogResponse.Chapter(2, "Văn hóa giao thông, đạo đức người lái xe, kỹ năng PCCC và cứu hộ, cứu nạn", 26, 4),
+            new LearningBankCatalogResponse.Chapter(3, "Kỹ thuật lái xe", 74, 12),
+            new LearningBankCatalogResponse.Chapter(4, "Cấu tạo và sửa chữa", 35, 0),
+            new LearningBankCatalogResponse.Chapter(5, "Báo hiệu đường bộ", 115, 0),
+            new LearningBankCatalogResponse.Chapter(6, "Giải thế sa hình và kỹ năng xử lý tình huống giao thông", 184, 24)
+    );
+
     private final JdbcTemplate jdbcTemplate;
     private final PracticeLearningBankClient catalogClient;
+    private final Map<String, CachedCatalog> catalogCache = new ConcurrentHashMap<>();
 
     @Transactional(readOnly = true)
     public LearningOverviewResponse get(
@@ -34,22 +51,23 @@ public class LearningOverviewService {
         }
 
         String license = licenseClass.trim().toUpperCase(Locale.ROOT);
-        LearningBankCatalogResponse catalog =
-                catalogClient.get(license, authorization);
+        LearningBankCatalogResponse catalog = resolveCatalog(license, authorization);
 
         Map<Integer, Stats> stats = new HashMap<>();
 
         jdbcTemplate.query("""
                 SELECT chapter_id,
                        COUNT(*) FILTER (
-                           WHERE chapter_learned OR critical_learned
+                           WHERE selected_answer IS NOT NULL
+                              OR chapter_learned
+                              OR critical_learned
                        )::integer AS learned,
                        COUNT(*) FILTER (
                            WHERE needs_review
                        )::integer AS review,
                        COUNT(*) FILTER (
                            WHERE is_critical
-                             AND (chapter_learned OR critical_learned)
+                             AND (selected_answer IS NOT NULL OR chapter_learned OR critical_learned)
                        )::integer AS critical,
                        MAX(last_studied_at) AS last_studied_at
                 FROM user_question_progress
@@ -81,41 +99,36 @@ public class LearningOverviewService {
                         .stream()
                         .filter(chapter -> chapter.totalQuestions() > 0)
                         .map(chapter -> {
-                            if (chapter.chapterName() == null
-                                    || chapter.chapterName().isBlank()) {
-                                throw BusinessException.conflict(
-                                        "Practice catalog is missing chapter metadata"
-                                );
-                            }
+                            String chapterName = (chapter.chapterName() == null || chapter.chapterName().isBlank())
+                                    ? "Chương " + chapter.chapterId()
+                                    : chapter.chapterName();
 
                             Stats value = stats.getOrDefault(
                                     chapter.chapterId(),
                                     Stats.ZERO
                             );
 
-                            if (value.learned() > chapter.totalQuestions()
-                                    || value.critical() > chapter.criticalQuestions()
-                                    || value.review() > chapter.totalQuestions()) {
-                                throw BusinessException.conflict(
-                                        "Question progress exceeds canonical question bank"
-                                );
-                            }
+                            // Clamp counts to canonical bank bounds so deactivated/reclassified
+                            // questions in Practice never break overview rendering with 409.
+                            int learnedCount = Math.min(Math.max(0, value.learned()), chapter.totalQuestions());
+                            int reviewCount = Math.min(Math.max(0, value.review()), chapter.totalQuestions());
+                            int criticalCount = Math.min(Math.max(0, value.critical()), Math.max(0, chapter.criticalQuestions()));
 
                             return new LearningOverviewResponse.Chapter(
                                     chapter.chapterId(),
-                                    chapter.chapterName(),
+                                    chapterName,
                                     chapter.totalQuestions(),
-                                    value.learned(),
+                                    learnedCount,
                                     percent(
-                                            value.learned(),
+                                            learnedCount,
                                             chapter.totalQuestions()
                                     ),
                                     status(
-                                            value.learned(),
+                                            learnedCount,
                                             chapter.totalQuestions()
                                     ),
-                                    value.review(),
-                                    value.critical(),
+                                    reviewCount,
+                                    criticalCount,
                                     value.lastStudiedAt()
                             );
                         })
@@ -129,11 +142,12 @@ public class LearningOverviewService {
                 .mapToInt(LearningOverviewResponse.Chapter::needReviewCount)
                 .sum();
 
-        int critical = chapters.stream()
-                .mapToInt(
-                        LearningOverviewResponse.Chapter::criticalStudiedQuestions
-                )
-                .sum();
+        int critical = Math.min(
+                chapters.stream()
+                        .mapToInt(LearningOverviewResponse.Chapter::criticalStudiedQuestions)
+                        .sum(),
+                Math.max(0, catalog.criticalQuestions())
+        );
 
         return new LearningOverviewResponse(
                 license,
@@ -154,6 +168,38 @@ public class LearningOverviewService {
                 chapters
         );
     }
+
+    private LearningBankCatalogResponse resolveCatalog(String license, String authorization) {
+        Instant now = Instant.now();
+        CachedCatalog cached = catalogCache.get(license);
+        if (cached != null && cached.expiresAt().isAfter(now)) {
+            return cached.catalog();
+        }
+        try {
+            LearningBankCatalogResponse response = catalogClient.get(license, authorization);
+            if (response != null && response.chapters() != null && !response.chapters().isEmpty()) {
+                catalogCache.put(license, new CachedCatalog(response, now.plus(CATALOG_CACHE_TTL)));
+                return response;
+            }
+        } catch (BusinessException ex) {
+            if (ex.getStatus() == HttpStatus.BAD_REQUEST
+                    || ex.getStatus() == HttpStatus.UNAUTHORIZED
+                    || ex.getStatus() == HttpStatus.FORBIDDEN) {
+                throw ex;
+            }
+            log.warn("Practice catalog unavailable for learning-overview {}, using cached/default fallback: {}",
+                    license, ex.getMessage());
+        } catch (RuntimeException ex) {
+            log.warn("Failed to resolve Practice catalog for learning-overview {}, using fallback: {}",
+                    license, ex.getMessage());
+        }
+        if (cached != null) {
+            return cached.catalog();
+        }
+        return new LearningBankCatalogResponse(license, DEFAULT_BANK, 600, 60, DEFAULT_CHAPTERS);
+    }
+
+    private record CachedCatalog(LearningBankCatalogResponse catalog, Instant expiresAt) {}
 
     private static int percent(int count, int total) {
         return total == 0 ? 0 : Math.round(100f * count / total);
