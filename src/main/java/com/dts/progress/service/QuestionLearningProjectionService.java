@@ -40,14 +40,24 @@ public class QuestionLearningProjectionService {
 
         OffsetDateTime studiedAt =
                 event.studiedAt().atOffset(ZoneOffset.UTC);
+        String sanitizedAnswer = (event.selectedAnswer() != null && !event.selectedAnswer().isBlank())
+                ? event.selectedAnswer().trim()
+                : null;
+        if (sanitizedAnswer != null && sanitizedAnswer.length() > 10) {
+            throw BusinessException.badRequest("selectedAnswer must be at most 10 characters");
+        }
+        Boolean isCorrect = event.isCorrect();
+        boolean recordWrongSnapshot = sanitizedAnswer != null && Boolean.FALSE.equals(isCorrect);
 
         jdbcTemplate.update("""
                 INSERT INTO user_question_progress (
                     user_id, license_class, bank_version, question_id,
                     chapter_id, is_critical, chapter_learned, critical_learned,
                     needs_review, chapter_version, critical_version,
-                    review_version, last_studied_at, last_reviewed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    review_version, last_studied_at, last_reviewed_at,
+                    selected_answer, is_correct, last_answered_at,
+                    last_wrong_answer, last_wrong_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (user_id, license_class, bank_version, question_id)
                 DO UPDATE SET
                     chapter_learned = CASE
@@ -56,7 +66,7 @@ public class QuestionLearningProjectionService {
                         ELSE user_question_progress.chapter_learned END,
                     critical_learned = CASE
                         WHEN EXCLUDED.critical_version > user_question_progress.critical_version
-                        THEN EXCLUDED.critical_learned
+                        THEN (user_question_progress.critical_learned OR EXCLUDED.critical_learned)
                         ELSE user_question_progress.critical_learned END,
                     needs_review = CASE
                         WHEN EXCLUDED.review_version > user_question_progress.review_version
@@ -73,6 +83,47 @@ public class QuestionLearningProjectionService {
                         THEN GREATEST(user_question_progress.last_reviewed_at,
                                       EXCLUDED.last_reviewed_at)
                         ELSE user_question_progress.last_reviewed_at END,
+                    selected_answer = CASE
+                        WHEN EXCLUDED.selected_answer IS NOT NULL
+                         AND (EXCLUDED.chapter_version > user_question_progress.chapter_version
+                              OR EXCLUDED.critical_version > user_question_progress.critical_version
+                              OR EXCLUDED.review_version > user_question_progress.review_version
+                              OR user_question_progress.selected_answer IS NULL)
+                        THEN EXCLUDED.selected_answer
+                        ELSE user_question_progress.selected_answer END,
+                    is_correct = CASE
+                        WHEN EXCLUDED.selected_answer IS NOT NULL
+                         AND EXCLUDED.is_correct IS NOT NULL
+                         AND (EXCLUDED.chapter_version > user_question_progress.chapter_version
+                              OR EXCLUDED.critical_version > user_question_progress.critical_version
+                              OR EXCLUDED.review_version > user_question_progress.review_version
+                              OR user_question_progress.is_correct IS NULL)
+                        THEN EXCLUDED.is_correct
+                        ELSE user_question_progress.is_correct END,
+                    last_answered_at = CASE
+                        WHEN EXCLUDED.selected_answer IS NOT NULL
+                         AND (EXCLUDED.chapter_version > user_question_progress.chapter_version
+                              OR EXCLUDED.critical_version > user_question_progress.critical_version
+                              OR EXCLUDED.review_version > user_question_progress.review_version
+                              OR user_question_progress.last_answered_at IS NULL)
+                        THEN COALESCE(EXCLUDED.last_answered_at, user_question_progress.last_answered_at)
+                        ELSE user_question_progress.last_answered_at END,
+                    last_wrong_answer = CASE
+                        WHEN EXCLUDED.last_wrong_answer IS NOT NULL
+                         AND (EXCLUDED.chapter_version > user_question_progress.chapter_version
+                              OR EXCLUDED.critical_version > user_question_progress.critical_version
+                              OR EXCLUDED.review_version > user_question_progress.review_version
+                              OR user_question_progress.last_wrong_answer IS NULL)
+                        THEN EXCLUDED.last_wrong_answer
+                        ELSE user_question_progress.last_wrong_answer END,
+                    last_wrong_at = CASE
+                        WHEN EXCLUDED.last_wrong_at IS NOT NULL
+                         AND (EXCLUDED.chapter_version > user_question_progress.chapter_version
+                              OR EXCLUDED.critical_version > user_question_progress.critical_version
+                              OR EXCLUDED.review_version > user_question_progress.review_version
+                              OR user_question_progress.last_wrong_at IS NULL)
+                        THEN GREATEST(user_question_progress.last_wrong_at, EXCLUDED.last_wrong_at)
+                        ELSE user_question_progress.last_wrong_at END,
                     chapter_version = GREATEST(user_question_progress.chapter_version,
                                                EXCLUDED.chapter_version),
                     critical_version = GREATEST(user_question_progress.critical_version,
@@ -84,14 +135,19 @@ public class QuestionLearningProjectionService {
                 """,
                 event.userId(), event.licenseClass(), event.bankVersion(),
                 event.questionId(), event.chapterId(), event.critical(),
-                chapter && event.learned(),
-                critical && event.learned(),
-                review && event.needsReview(),
+                chapter && Boolean.TRUE.equals(event.learned()),
+                critical && Boolean.TRUE.equals(event.learned()),
+                review && Boolean.TRUE.equals(event.needsReview()),
                 chapter ? event.eventSequence() : 0L,
                 critical ? event.eventSequence() : 0L,
                 review ? event.eventSequence() : 0L,
                 review ? null : studiedAt,
-                review ? studiedAt : null
+                review ? studiedAt : null,
+                sanitizedAnswer,
+                isCorrect,
+                sanitizedAnswer != null ? studiedAt : null,
+                recordWrongSnapshot ? sanitizedAnswer : null,
+                recordWrongSnapshot ? studiedAt : null
         );
     }
 
