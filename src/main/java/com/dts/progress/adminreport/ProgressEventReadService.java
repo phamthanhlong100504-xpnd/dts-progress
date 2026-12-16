@@ -46,14 +46,14 @@ public class ProgressEventReadService {
             predicate.append(" AND event_id=?");
             args.add(eventId);
         }
-        Long found = jdbc.queryForObject("SELECT COUNT(*) FROM practice_learning_event_inbox" + predicate, Long.class, args.toArray());
+        Long found = jdbc.queryForObject("SELECT COUNT(*) FROM progress_event_inbox" + predicate, Long.class, args.toArray());
         var pageArgs = new java.util.ArrayList<Object>(args);
         pageArgs.add(size);
         pageArgs.add((long) page * size);
         List<Map<String, Object>> items = jdbc.queryForList("""
-            SELECT event_id, 'QUESTION_PROGRESS_CHANGED'::text AS event_type,
+            SELECT event_id, event_type,
                    event_sequence, received_at AS occurred_at, received_at, TRUE AS applied
-            FROM practice_learning_event_inbox
+            FROM progress_event_inbox
             """ + predicate + " ORDER BY received_at DESC, event_sequence DESC LIMIT ? OFFSET ?", pageArgs.toArray());
         var out = new LinkedHashMap<String, Object>();
         out.put("sourceService", "dts-progress");
@@ -65,7 +65,7 @@ public class ProgressEventReadService {
         out.put("items", items);
         out.put("producerAcknowledged", null);
         out.put("deliveryStatus", "CONSUMER_OBSERVED");
-        out.put("warning", "Inbox observation reflects practice_learning_event_inbox entries");
+        out.put("warning", "Inbox observation reflects progress_event_inbox entries");
         return out;
     }
 }

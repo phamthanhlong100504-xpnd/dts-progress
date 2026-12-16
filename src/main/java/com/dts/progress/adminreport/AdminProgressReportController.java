@@ -124,13 +124,32 @@ public class AdminProgressReportController {
                     time(s.from()), time(s.to()), time(s.from()), time(s.to()));
         }
 
+        private List<Map<String, Object>> simulation(Scope s, boolean chapters) {
+            String group = chapters ? "chapter_id" : "'ALL'::text";
+            String sql = ("""
+                SELECT %s AS group_key, COUNT(DISTINCT user_id)::bigint AS learners,
+                    COUNT(DISTINCT (user_id, bank_version, scenario_id)) FILTER(WHERE completed_attempt_count > 0 AND best_score IS NOT NULL)::bigint AS practiced_scenarios,
+                    COUNT(DISTINCT (user_id, bank_version, scenario_id)) FILTER(WHERE completed_attempt_count > 0 AND best_score = 5)::bigint AS perfect_scenarios,
+                    COUNT(DISTINCT (user_id, bank_version, scenario_id)) FILTER(WHERE completed_attempt_count > 0 AND needs_review)::bigint AS need_review
+                FROM user_simulation_progress
+                WHERE completed_attempt_count > 0
+                  AND (?::text IS NULL OR last_license_class = ?)
+                  AND (?::text IS NULL OR bank_version = ?)
+                  AND last_studied_at >= ? AND last_studied_at < ?
+                GROUP BY %s ORDER BY %s
+                """).formatted(group, group, group);
+            return jdbc.queryForList(sql,
+                    s.license(), s.license(), s.bank(), s.bank(),
+                    time(s.from()), time(s.to()));
+        }
+
         private Map<String, Object> data(Scope s, boolean chapters) {
             var out = meta(s);
             if (!"SIMULATION".equals(s.module())) {
                 out.put("theory", theory(s, chapters));
             }
             if (!"THEORY".equals(s.module())) {
-                out.put("simulation", List.of());
+                out.put("simulation", simulation(s, chapters));
             }
             out.put("completionRate", null);
             out.put("warnings", List.of());
@@ -147,9 +166,9 @@ public class AdminProgressReportController {
 
         public Map<String, Object> event(UUID eventId) {
             var rows = jdbc.queryForList("""
-                SELECT event_id, event_sequence, 'QUESTION_PROGRESS_CHANGED'::text AS event_type,
+                SELECT event_id, event_sequence, event_type,
                        received_at AS occurred_at, received_at, TRUE AS applied
-                FROM practice_learning_event_inbox WHERE event_id=?
+                FROM progress_event_inbox WHERE event_id=?
                 """, eventId);
             if (rows.isEmpty()) {
                 throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND, "Event not found");
@@ -170,7 +189,7 @@ public class AdminProgressReportController {
                        NULL::timestamptz AS oldest_pending,
                        MAX(received_at) AS last_applied,
                        COALESCE(MAX(event_sequence), 0)::bigint AS watermark
-                FROM practice_learning_event_inbox
+                FROM progress_event_inbox
                 """);
             var out = new LinkedHashMap<String, Object>();
             out.put("sourceService", "dts-progress");

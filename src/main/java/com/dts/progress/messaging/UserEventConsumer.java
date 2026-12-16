@@ -34,8 +34,9 @@ public class UserEventConsumer {
             return;
         }
         jdbcTemplate.update("DELETE FROM user_question_progress WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM user_simulation_progress WHERE user_id = ?", userId);
         jdbcTemplate.update("DELETE FROM learning_cursors WHERE user_id = ?", userId);
-        jdbcTemplate.update("DELETE FROM practice_learning_event_inbox WHERE user_id = ?", userId);
-        log.info("Cleaned up question progress tables for deleted userId={}", userId);
+        jdbcTemplate.update("DELETE FROM progress_event_inbox WHERE user_id = ?", userId);
+        log.info("Cleaned up question and simulation progress tables for deleted userId={}", userId);
     }
 }

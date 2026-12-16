@@ -6,6 +6,7 @@ import com.dts.progress.security.InternalKeyValidator;
 import com.dts.progress.security.JwtValidationFilter;
 import com.dts.progress.service.LearnerStudyProgressService;
 import com.dts.progress.service.QuestionLearningProjectionService;
+import com.dts.progress.service.SimulationProgressProjectionService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -45,6 +46,9 @@ class InternalIngressSecurityTest {
     private QuestionLearningProjectionService projectionService;
 
     @MockBean
+    private SimulationProgressProjectionService simulationProjectionService;
+
+    @MockBean
     private LearnerStudyProgressService learnerStudyProgressService;
 
     @Test
@@ -81,5 +85,31 @@ class InternalIngressSecurityTest {
                 .andExpect(jsonPath("$.data[1]").value(20));
 
         verify(learnerStudyProgressService).getAllBookmarks(userId, "B2");
+    }
+
+    @Test
+    void simulationProgressInternalEndpointsRequireConfiguredKey() throws Exception {
+        UUID userId = UUID.randomUUID();
+        mockMvc.perform(post("/internal/v1/practice/simulation-progress")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("INTERNAL_AUTH_REQUIRED"));
+
+        mockMvc.perform(post("/internal/v1/practice/simulation-progress/backfill")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"items\":[]}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("INTERNAL_AUTH_REQUIRED"));
+
+        when(simulationProjectionService.listUserProgress(userId, "dts-simulation-120-video-v1"))
+                .thenReturn(List.of());
+        mockMvc.perform(get("/internal/v1/practice/users/{userId}/simulations/progress", userId)
+                        .param("bankVersion", "dts-simulation-120-video-v1")
+                        .header("X-DTS-Internal-Key", "rotated-strong-secret-key"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true));
+
+        verify(simulationProjectionService).listUserProgress(userId, "dts-simulation-120-video-v1");
     }
 }

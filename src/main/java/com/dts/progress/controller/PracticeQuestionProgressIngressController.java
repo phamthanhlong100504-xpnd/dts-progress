@@ -1,12 +1,15 @@
 package com.dts.progress.controller;
 
 import com.dts.progress.dto.event.PracticeQuestionProgressEvent;
+import com.dts.progress.dto.event.SimulationProgressSyncEvent;
 import com.dts.progress.dto.response.ApiResponse;
 import com.dts.progress.dto.response.LearnerProgressModels;
+import com.dts.progress.dto.response.SimulationProgressSummaryItem;
 import com.dts.progress.exception.BusinessException;
 import com.dts.progress.security.InternalKeyValidator;
 import com.dts.progress.service.LearnerStudyProgressService;
 import com.dts.progress.service.QuestionLearningProjectionService;
+import com.dts.progress.service.SimulationProgressProjectionService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -29,6 +32,7 @@ import java.util.UUID;
 public class PracticeQuestionProgressIngressController {
 
     private final QuestionLearningProjectionService projectionService;
+    private final SimulationProgressProjectionService simulationProjectionService;
     private final LearnerStudyProgressService progressService;
     private final ObjectMapper objectMapper;
     private final InternalKeyValidator internalKeyValidator;
@@ -89,5 +93,49 @@ public class PracticeQuestionProgressIngressController {
     ) {
         internalKeyValidator.validate(providedKey);
         return ApiResponse.ok(progressService.getChapterOverview(userId, licenseClass));
+    }
+
+    @PostMapping("/simulation-progress")
+    public ApiResponse<Map<String, Boolean>> receiveSimulationProgress(
+            @RequestHeader(value = "X-DTS-Internal-Key", required = false) String providedKey,
+            @RequestBody String body
+    ) {
+        internalKeyValidator.validate(providedKey);
+
+        SimulationProgressSyncEvent event;
+        try {
+            event = objectMapper.readValue(body, SimulationProgressSyncEvent.class);
+        } catch (JsonProcessingException error) {
+            throw BusinessException.badRequest("Invalid simulation progress event");
+        }
+        simulationProjectionService.apply(event);
+        return ApiResponse.ok(Map.of("accepted", true));
+    }
+
+    @PostMapping("/simulation-progress/backfill")
+    public ApiResponse<Map<String, Object>> backfillSimulationProgress(
+            @RequestHeader(value = "X-DTS-Internal-Key", required = false) String providedKey,
+            @RequestBody String body
+    ) {
+        internalKeyValidator.validate(providedKey);
+
+        SimulationProgressSyncEvent.BackfillRequest request;
+        try {
+            request = objectMapper.readValue(body, SimulationProgressSyncEvent.BackfillRequest.class);
+        } catch (JsonProcessingException error) {
+            throw BusinessException.badRequest("Invalid simulation backfill payload");
+        }
+        int applied = simulationProjectionService.applyBackfill(request != null ? request.items() : List.of());
+        return ApiResponse.ok(Map.of("accepted", true, "applied", applied));
+    }
+
+    @GetMapping("/users/{userId}/simulations/progress")
+    public ApiResponse<List<SimulationProgressSummaryItem>> getSimulationProgress(
+            @RequestHeader(value = "X-DTS-Internal-Key", required = false) String providedKey,
+            @PathVariable UUID userId,
+            @RequestParam String bankVersion
+    ) {
+        internalKeyValidator.validate(providedKey);
+        return ApiResponse.ok(simulationProjectionService.listUserProgress(userId, bankVersion));
     }
 }

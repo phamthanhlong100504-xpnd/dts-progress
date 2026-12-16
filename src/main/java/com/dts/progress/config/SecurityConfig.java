@@ -50,7 +50,9 @@ public class SecurityConfig {
                 // Only these internal POSTs and GETs bypass JWT; all verify the shared key.
                 .requestMatchers(HttpMethod.POST,
                         "/internal/v1/practice/exam-results",
-                        "/internal/v1/practice/question-progress").permitAll()
+                        "/internal/v1/practice/question-progress",
+                        "/internal/v1/practice/simulation-progress",
+                        "/internal/v1/practice/simulation-progress/backfill").permitAll()
                 .requestMatchers(HttpMethod.GET,
                         "/internal/v1/practice/**").permitAll()
                 .anyRequest().authenticated()

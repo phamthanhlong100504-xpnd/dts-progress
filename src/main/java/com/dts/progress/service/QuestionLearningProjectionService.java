@@ -21,10 +21,10 @@ public class QuestionLearningProjectionService {
         validate(event);
 
         int inserted = jdbcTemplate.update("""
-                INSERT INTO practice_learning_event_inbox
+                INSERT INTO progress_event_inbox
                     (event_id, event_sequence, user_id, license_class,
-                     bank_version, question_id)
-                VALUES (?, ?, ?, ?, ?, ?)
+                     bank_version, question_id, event_type)
+                VALUES (?, ?, ?, ?, ?, ?, 'QUESTION_PROGRESS_CHANGED')
                 ON CONFLICT (event_id) DO NOTHING
                 """,
                 event.eventId(), event.eventSequence(), event.userId(),

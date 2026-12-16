@@ -42,7 +42,7 @@ public class AdminTheoryEventReconciliationController {
                           WHERE p.user_id=i.user_id AND p.license_class=i.license_class
                           AND p.bank_version=i.bank_version AND p.question_id=i.question_id)
                           AS projection_row_present
-                FROM practice_learning_event_inbox i WHERE event_id=?
+                FROM progress_event_inbox i WHERE event_id=?
                 """,eventId);
             if(rows.isEmpty())throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Event has not been observed in Progress");
             Map<String,Object> row=rows.getFirst();

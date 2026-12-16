@@ -56,7 +56,7 @@ class QuestionLearningProjectionServiceTest {
                   AND chapter_learned
                 """, user));
         assertEquals(2, count("""
-                SELECT count(*) FROM practice_learning_event_inbox
+                SELECT count(*) FROM progress_event_inbox
                 WHERE user_id = ?
                 """, user));
     }
