@@ -122,7 +122,7 @@ public class SimulationLearningOverviewService {
 
             var row = new LinkedHashMap<String, Object>();
             row.put("chapterId", chapter.chapterId());
-            row.put("chapterName", chapter.chapterName());
+            row.put("chapterName", resolveChapterName(chapter));
             row.put("totalScenarios", total);
             row.put("practicedScenarios", practiced);
             row.put("completionPercent", percent(practiced, total));
@@ -225,6 +225,17 @@ public class SimulationLearningOverviewService {
             throw BusinessException.badRequest("Invalid bankVersion");
         }
         return trimmed;
+    }
+
+    private static String resolveChapterName(SimulationCatalogResponse.Chapter chapter) {
+        if (chapter.chapterName() != null && !chapter.chapterName().isBlank()) {
+            return chapter.chapterName().trim();
+        }
+        return DEFAULT_CHAPTERS.stream()
+                .filter(c -> c.chapterId() == chapter.chapterId())
+                .map(SimulationCatalogResponse.Chapter::chapterName)
+                .findFirst()
+                .orElse("Chương " + chapter.chapterId());
     }
 
     private static int percent(int count, int total) {

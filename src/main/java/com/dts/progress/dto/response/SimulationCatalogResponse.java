@@ -1,5 +1,6 @@
 package com.dts.progress.dto.response;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
 import java.util.List;
@@ -17,7 +18,7 @@ public record SimulationCatalogResponse(
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Chapter(
             int chapterId,
-            String chapterName,
+            @JsonAlias("name") String chapterName,
             int totalScenarios
     ) {}
 }

@@ -2,6 +2,7 @@ package com.dts.progress.service;
 
 import com.dts.progress.dto.response.SimulationCatalogResponse;
 import com.dts.progress.exception.BusinessException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
@@ -18,6 +19,34 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class SimulationLearningOverviewServiceTest {
+
+    @Test
+    void catalogDeserializesNameFieldFromPracticeAndFallsBackIfBlank() throws Exception {
+        String json = """
+                {
+                  "bankVersion": "dts-simulation-120-mp4-v2",
+                  "totalScenarios": 120,
+                  "chapters": [
+                    {"chapterId": 1, "name": "Chương 1: Đường phố", "totalScenarios": 29},
+                    {"chapterId": 2, "name": null, "totalScenarios": 14}
+                  ]
+                }
+                """;
+        SimulationCatalogResponse parsed = new ObjectMapper().readValue(json, SimulationCatalogResponse.class);
+        assertEquals("Chương 1: Đường phố", parsed.chapters().get(0).chapterName());
+        assertNull(parsed.chapters().get(1).chapterName());
+
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        SimulationCatalogClient client = mock(SimulationCatalogClient.class);
+        when(client.get("B", null, "Bearer token")).thenReturn(parsed);
+
+        SimulationLearningOverviewService service = new SimulationLearningOverviewService(jdbc, client);
+        Map<String, Object> result = service.overview(UUID.randomUUID(), "B", null, "Bearer token");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> chapters = (List<Map<String, Object>>) result.get("chapters");
+        assertEquals("Chương 1: Đường phố", chapters.get(0).get("chapterName"));
+        assertNotNull(chapters.get(1).get("chapterName"));
+    }
 
     @Test
     @SuppressWarnings("unchecked")
