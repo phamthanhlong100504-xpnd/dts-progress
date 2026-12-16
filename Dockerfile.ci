@@ -1,0 +1,10 @@
+# Runtime-only CI Dockerfile using the pre-built JAR from the Maven package step.
+FROM ibm-semeru-runtimes:open-21-jre AS runtime
+WORKDIR /app
+RUN groupadd -r dts && useradd -r -g dts -s /bin/false dts
+COPY target/*.jar app.jar
+RUN chown dts:dts app.jar
+USER dts
+EXPOSE 8083
+HEALTHCHECK NONE
+ENTRYPOINT ["java", "-jar", "app.jar"]

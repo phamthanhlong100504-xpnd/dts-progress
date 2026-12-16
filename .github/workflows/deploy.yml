@@ -53,7 +53,9 @@ jobs:
 
       - name: Build & Push Docker Image
         run: |
+          rm -f target/*-plain.jar target/*.jar.original
           docker build \
+            -f Dockerfile.ci \
             -t $IMAGE:latest \
             -t $IMAGE:${{ github.sha }} .
           docker push $IMAGE:latest
