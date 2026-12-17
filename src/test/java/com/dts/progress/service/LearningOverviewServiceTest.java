@@ -35,7 +35,7 @@ class LearningOverviewServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new LearningOverviewService(jdbcTemplate, catalogClient);
+        service = new LearningOverviewService(jdbcTemplate, new TheoryCatalogResolver(catalogClient));
     }
 
     @Test
@@ -44,7 +44,7 @@ class LearningOverviewServiceTest {
         LearningBankCatalogResponse catalog = new LearningBankCatalogResponse(
                 "A1",
                 "dts-2026-250-v1",
-                25,
+                15,
                 2,
                 List.of(new LearningBankCatalogResponse.Chapter(3, "Kỹ thuật lái xe", 15, 2))
         );

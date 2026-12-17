@@ -3,51 +3,21 @@ package com.dts.progress.service;
 import com.dts.progress.dto.response.LearnerProgressModels.*;
 import com.dts.progress.dto.response.LearningBankCatalogResponse;
 import com.dts.progress.exception.BusinessException;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.HttpStatus;
+import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.Duration;
-import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 
-@Slf4j
 @Service
+@RequiredArgsConstructor
 public class LearnerStudyProgressService {
 
-    private static final String DEFAULT_BANK = "dts-2026-600-v1";
-    private static final int DEFAULT_CRITICAL_COUNT = 60;
-    private static final Duration CATALOG_CACHE_TTL = Duration.ofMinutes(5);
-
-    // Fallback theory chapter question counts when Practice catalog is unavailable
-    private static final Map<Integer, Integer> DEFAULT_CHAPTER_COUNTS = Map.of(
-            1, 166,
-            2, 26,
-            3, 74,
-            4, 35,
-            5, 115,
-            6, 184
-    );
-
     private final JdbcTemplate jdbc;
-    private final PracticeLearningBankClient catalogClient;
-    private final Map<String, CachedCatalog> catalogCache = new ConcurrentHashMap<>();
-
-    @Autowired
-    public LearnerStudyProgressService(JdbcTemplate jdbc, PracticeLearningBankClient catalogClient) {
-        this.jdbc = jdbc;
-        this.catalogClient = catalogClient;
-    }
-
-    public LearnerStudyProgressService(JdbcTemplate jdbc) {
-        this(jdbc, null);
-    }
+    private final TheoryCatalogResolver catalogs;
 
     @Transactional(readOnly = true)
     public ChapterOverview getChapterOverview(UUID userId, String licenseClass) {
@@ -57,7 +27,7 @@ public class LearnerStudyProgressService {
     @Transactional(readOnly = true)
     public ChapterOverview getChapterOverview(UUID userId, String licenseClass, String authorization) {
         String license = normalize(licenseClass);
-        CatalogSnapshot catalog = resolveCatalog(license, authorization);
+        LearningBankCatalogResponse catalog = catalogs.read(license, authorization);
         String bankVersion = catalog.bankVersion();
 
         Map<Integer, Integer> learnedMap = new HashMap<>();
@@ -90,9 +60,9 @@ public class LearnerStudyProgressService {
         int totalAll = 0;
         int learnedAll = 0;
 
-        for (Map.Entry<Integer, Integer> entry : catalog.chapterCounts().entrySet()) {
-            int ch = entry.getKey();
-            int total = entry.getValue();
+        for (LearningBankCatalogResponse.Chapter chapter : catalog.chapters()) {
+            int ch = chapter.chapterId();
+            int total = chapter.totalQuestions();
             int learned = Math.min(learnedMap.getOrDefault(ch, 0), total);
             totalAll += total;
             learnedAll += learned;
@@ -126,7 +96,7 @@ public class LearnerStudyProgressService {
     public List<LearnedAnswer> getChapterAnswers(UUID userId, String licenseClass, int chapterId, String authorization) {
         requirePositive(chapterId, "chapterId");
         String license = normalize(licenseClass);
-        String bankVersion = resolveCatalog(license, authorization).bankVersion();
+        String bankVersion = catalogs.read(license, authorization).bankVersion();
         return jdbc.query("""
             SELECT question_id, COALESCE(selected_answer, ''), COALESCE(is_correct, false),
                    last_studied_at, last_answered_at
@@ -151,7 +121,7 @@ public class LearnerStudyProgressService {
     public LearningCursor getChapterCursor(UUID userId, String licenseClass, int chapterId, String authorization) {
         requirePositive(chapterId, "chapterId");
         String license = normalize(licenseClass);
-        String bankVersion = resolveCatalog(license, authorization).bankVersion();
+        String bankVersion = catalogs.read(license, authorization).bankVersion();
         List<LearningCursor> list = jdbc.query("""
             SELECT chapter_id, last_question_id, last_studied_at
             FROM learning_cursors
@@ -179,7 +149,7 @@ public class LearnerStudyProgressService {
         requirePositive(chapterId, "chapterId");
         requirePositive(questionId, "questionId");
         String license = normalize(licenseClass);
-        String bankVersion = resolveCatalog(license, authorization).bankVersion();
+        String bankVersion = catalogs.bankForWrite(license, authorization);
         OffsetDateTime now = OffsetDateTime.now();
 
         jdbc.update("""
@@ -202,7 +172,7 @@ public class LearnerStudyProgressService {
     public Bookmarks getChapterBookmarks(UUID userId, String licenseClass, int chapterId, String authorization) {
         requirePositive(chapterId, "chapterId");
         String license = normalize(licenseClass);
-        String bankVersion = resolveCatalog(license, authorization).bankVersion();
+        String bankVersion = catalogs.read(license, authorization).bankVersion();
         List<Integer> ids = jdbc.queryForList("""
             SELECT question_id
             FROM user_question_progress
@@ -216,7 +186,7 @@ public class LearnerStudyProgressService {
     @Transactional(readOnly = true)
     public List<Integer> getAllBookmarks(UUID userId, String licenseClass) {
         String license = normalize(licenseClass);
-        String bankVersion = resolveCatalog(license, null).bankVersion();
+        String bankVersion = catalogs.read(license, null).bankVersion();
         return jdbc.queryForList("""
             SELECT question_id
             FROM user_question_progress
@@ -228,7 +198,7 @@ public class LearnerStudyProgressService {
     @Transactional(readOnly = true)
     public BookmarksOverview getBookmarksOverview(UUID userId, String licenseClass, String authorization) {
         String license = normalize(licenseClass);
-        String bankVersion = resolveCatalog(license, authorization).bankVersion();
+        String bankVersion = catalogs.read(license, authorization).bankVersion();
         List<BookmarkedQuestionItem> questions = jdbc.query("""
             SELECT question_id, chapter_id, COALESCE(is_critical, false),
                    selected_answer, is_correct, bookmarked_at, last_answered_at
@@ -267,7 +237,7 @@ public class LearnerStudyProgressService {
         requirePositive(chapterId, "chapterId");
         requirePositive(questionId, "questionId");
         String license = normalize(licenseClass);
-        String bankVersion = resolveCatalog(license, authorization).bankVersion();
+        String bankVersion = catalogs.bankForWrite(license, authorization);
         OffsetDateTime now = OffsetDateTime.now();
 
         jdbc.update("""
@@ -313,7 +283,7 @@ public class LearnerStudyProgressService {
         if (sanitizedAnswer.length() > 10) {
             throw BusinessException.badRequest("selectedAnswer must be at most 10 characters");
         }
-        String bankVersion = resolveCatalog(license, authorization).bankVersion();
+        String bankVersion = catalogs.bankForWrite(license, authorization);
         OffsetDateTime now = OffsetDateTime.now();
 
         jdbc.update("""
@@ -360,7 +330,7 @@ public class LearnerStudyProgressService {
     @Transactional(readOnly = true)
     public CriticalOverview getCriticalOverview(UUID userId, String licenseClass, String authorization) {
         String license = normalize(licenseClass);
-        CatalogSnapshot catalog = resolveCatalog(license, authorization);
+        LearningBankCatalogResponse catalog = catalogs.read(license, authorization);
         String bankVersion = catalog.bankVersion();
 
         List<CriticalItem> questions = jdbc.query("""
@@ -415,7 +385,7 @@ public class LearnerStudyProgressService {
     @Transactional(readOnly = true)
     public WrongOverview getWrongOverview(UUID userId, String licenseClass, String authorization) {
         String license = normalize(licenseClass);
-        String bankVersion = resolveCatalog(license, authorization).bankVersion();
+        String bankVersion = catalogs.read(license, authorization).bankVersion();
         List<WrongItem> questions = jdbc.query("""
             SELECT question_id, chapter_id, COALESCE(is_critical, false),
                    COALESCE(last_wrong_answer, ''), last_wrong_at, last_answered_at
@@ -443,45 +413,6 @@ public class LearnerStudyProgressService {
         );
     }
 
-    private CatalogSnapshot resolveCatalog(String license, String authorization) {
-        Instant now = Instant.now();
-        CachedCatalog cached = catalogCache.get(license);
-        if (cached != null && cached.expiresAt().isAfter(now)) {
-            return cached.snapshot();
-        }
-        if (catalogClient != null && authorization != null && authorization.startsWith("Bearer ")) {
-            try {
-                LearningBankCatalogResponse response = catalogClient.get(license, authorization);
-                if (response != null && response.chapters() != null && !response.chapters().isEmpty()) {
-                    Map<Integer, Integer> counts = new LinkedHashMap<>();
-                    for (LearningBankCatalogResponse.Chapter ch : response.chapters()) {
-                        counts.put(ch.chapterId(), ch.totalQuestions());
-                    }
-                    CatalogSnapshot snapshot = new CatalogSnapshot(
-                            response.bankVersion(),
-                            response.criticalQuestions(),
-                            Collections.unmodifiableMap(counts)
-                    );
-                    catalogCache.put(license, new CachedCatalog(snapshot, now.plus(CATALOG_CACHE_TTL)));
-                    return snapshot;
-                }
-            } catch (BusinessException ex) {
-                if (ex.getStatus() == HttpStatus.BAD_REQUEST || ex.getStatus() == HttpStatus.FORBIDDEN) {
-                    throw ex;
-                }
-                log.warn("Practice catalog unavailable for license {}, falling back to cached/default counts: {}",
-                        license, ex.getMessage());
-            } catch (RuntimeException ex) {
-                log.warn("Failed to resolve Practice catalog for license {}, falling back: {}",
-                        license, ex.getMessage());
-            }
-        }
-        if (cached != null) {
-            return cached.snapshot();
-        }
-        return new CatalogSnapshot(DEFAULT_BANK, DEFAULT_CRITICAL_COUNT, new TreeMap<>(DEFAULT_CHAPTER_COUNTS));
-    }
-
     private static void requirePositive(int value, String field) {
         if (value < 1) {
             throw BusinessException.badRequest(field + " must be positive");
@@ -502,7 +433,4 @@ public class LearnerStudyProgressService {
     private static String formatTs(OffsetDateTime ts) {
         return ts == null ? null : ts.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
     }
-
-    private record CatalogSnapshot(String bankVersion, int criticalQuestions, Map<Integer, Integer> chapterCounts) {}
-    private record CachedCatalog(CatalogSnapshot snapshot, Instant expiresAt) {}
 }

@@ -34,7 +34,7 @@ class LearnerStudyProgressServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new LearnerStudyProgressService(jdbc, catalogClient);
+        service = new LearnerStudyProgressService(jdbc, new TheoryCatalogResolver(catalogClient));
     }
 
     @Test
@@ -102,8 +102,8 @@ class LearnerStudyProgressServiceTest {
         LearningBankCatalogResponse catalog = new LearningBankCatalogResponse(
                 "B",
                 "dts-2026-600-v1",
-                600,
-                60,
+                180,
+                20,
                 List.of(new LearningBankCatalogResponse.Chapter(1, "Chương 1", 180, 20))
         );
         when(catalogClient.get("B", "Bearer tok")).thenReturn(catalog);

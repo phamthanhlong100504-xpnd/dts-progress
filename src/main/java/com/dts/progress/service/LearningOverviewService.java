@@ -4,41 +4,24 @@ import com.dts.progress.dto.response.LearningBankCatalogResponse;
 import com.dts.progress.dto.response.LearningOverviewResponse;
 import com.dts.progress.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class LearningOverviewService {
 
-    private static final String DEFAULT_BANK = "dts-2026-600-v1";
-    private static final Duration CATALOG_CACHE_TTL = Duration.ofMinutes(5);
-    private static final List<LearningBankCatalogResponse.Chapter> DEFAULT_CHAPTERS = List.of(
-            new LearningBankCatalogResponse.Chapter(1, "Quy định chung và quy tắc giao thông đường bộ", 166, 20),
-            new LearningBankCatalogResponse.Chapter(2, "Văn hóa giao thông, đạo đức người lái xe, kỹ năng PCCC và cứu hộ, cứu nạn", 26, 4),
-            new LearningBankCatalogResponse.Chapter(3, "Kỹ thuật lái xe", 74, 12),
-            new LearningBankCatalogResponse.Chapter(4, "Cấu tạo và sửa chữa", 35, 0),
-            new LearningBankCatalogResponse.Chapter(5, "Báo hiệu đường bộ", 115, 0),
-            new LearningBankCatalogResponse.Chapter(6, "Giải thế sa hình và kỹ năng xử lý tình huống giao thông", 184, 24)
-    );
-
     private final JdbcTemplate jdbcTemplate;
-    private final PracticeLearningBankClient catalogClient;
-    private final Map<String, CachedCatalog> catalogCache = new ConcurrentHashMap<>();
+    private final TheoryCatalogResolver catalogs;
 
     @Transactional(readOnly = true)
     public LearningOverviewResponse get(
@@ -51,7 +34,7 @@ public class LearningOverviewService {
         }
 
         String license = licenseClass.trim().toUpperCase(Locale.ROOT);
-        LearningBankCatalogResponse catalog = resolveCatalog(license, authorization);
+        LearningBankCatalogResponse catalog = catalogs.read(license, authorization);
 
         Map<Integer, Stats> stats = new HashMap<>();
 
@@ -168,38 +151,6 @@ public class LearningOverviewService {
                 chapters
         );
     }
-
-    private LearningBankCatalogResponse resolveCatalog(String license, String authorization) {
-        Instant now = Instant.now();
-        CachedCatalog cached = catalogCache.get(license);
-        if (cached != null && cached.expiresAt().isAfter(now)) {
-            return cached.catalog();
-        }
-        try {
-            LearningBankCatalogResponse response = catalogClient.get(license, authorization);
-            if (response != null && response.chapters() != null && !response.chapters().isEmpty()) {
-                catalogCache.put(license, new CachedCatalog(response, now.plus(CATALOG_CACHE_TTL)));
-                return response;
-            }
-        } catch (BusinessException ex) {
-            if (ex.getStatus() == HttpStatus.BAD_REQUEST
-                    || ex.getStatus() == HttpStatus.UNAUTHORIZED
-                    || ex.getStatus() == HttpStatus.FORBIDDEN) {
-                throw ex;
-            }
-            log.warn("Practice catalog unavailable for learning-overview {}, using cached/default fallback: {}",
-                    license, ex.getMessage());
-        } catch (RuntimeException ex) {
-            log.warn("Failed to resolve Practice catalog for learning-overview {}, using fallback: {}",
-                    license, ex.getMessage());
-        }
-        if (cached != null) {
-            return cached.catalog();
-        }
-        return new LearningBankCatalogResponse(license, DEFAULT_BANK, 600, 60, DEFAULT_CHAPTERS);
-    }
-
-    private record CachedCatalog(LearningBankCatalogResponse catalog, Instant expiresAt) {}
 
     private static int percent(int count, int total) {
         return total == 0 ? 0 : Math.round(100f * count / total);
