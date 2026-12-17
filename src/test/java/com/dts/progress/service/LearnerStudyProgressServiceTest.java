@@ -34,7 +34,7 @@ class LearnerStudyProgressServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new LearnerStudyProgressService(jdbc, new TheoryCatalogResolver(catalogClient));
+        service = new LearnerStudyProgressService(jdbc, new TheoryCatalogResolver(catalogClient), catalogClient);
     }
 
     @Test

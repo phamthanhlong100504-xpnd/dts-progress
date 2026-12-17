@@ -29,7 +29,7 @@ class TheoryCatalogResolverTest {
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     private final PracticeLearningBankClient practice = mock(PracticeLearningBankClient.class);
     private final TheoryCatalogResolver catalogs = new TheoryCatalogResolver(practice);
-    private final LearnerStudyProgressService study = new LearnerStudyProgressService(jdbc, catalogs);
+    private final LearnerStudyProgressService study = new LearnerStudyProgressService(jdbc, catalogs, practice);
     private final LearningOverviewService overview = new LearningOverviewService(jdbc, catalogs);
 
     private static BusinessException outage() {
@@ -152,8 +152,11 @@ class TheoryCatalogResolverTest {
         var live = new LearningBankCatalogResponse("B1", "bank-3", 2, 0,
                 List.of(new Chapter(4, "Test", 2, 0)));
         when(practice.get("B1", AUTH)).thenReturn(live);
+        when(practice.checkAnswer("B1", "bank-3", 4, 1, "A", AUTH))
+                .thenReturn(new PracticeLearningBankClient.AnswerCheck("B1", "bank-3", 4, 1,
+                        "A", "A", true, false, "test"));
         study.setBookmark(USER, "B1", 4, 1, true, AUTH);
-        study.recordChapterAnswer(USER, "B1", 4, 1, "A", true, "A", "test", false, AUTH);
+        study.recordChapterAnswer(USER, "B1", 4, 1, "A", AUTH);
         verify(practice).get("B1", AUTH);
         ArgumentCaptor<Object[]> arguments = ArgumentCaptor.forClass(Object[].class);
         verify(jdbc, times(2)).update(contains("INSERT INTO user_question_progress"), arguments.capture());
@@ -185,7 +188,7 @@ class TheoryCatalogResolverTest {
         assertThrows(BusinessException.class, () -> study.saveChapterCursor(USER, "B1", 1, 3, AUTH));
         assertThrows(BusinessException.class, () -> study.setBookmark(USER, "B1", 1, 3, true, AUTH));
         assertThrows(BusinessException.class, () ->
-                study.recordChapterAnswer(USER, "B1", 1, 3, "A", true, "A", "test", false, AUTH));
+                study.recordChapterAnswer(USER, "B1", 1, 3, "A", AUTH));
         verifyNoInteractions(jdbc);
     }
 

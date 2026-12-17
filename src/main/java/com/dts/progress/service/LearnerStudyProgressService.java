@@ -18,6 +18,7 @@ public class LearnerStudyProgressService {
 
     private final JdbcTemplate jdbc;
     private final TheoryCatalogResolver catalogs;
+    private final PracticeLearningBankClient practice;
 
     @Transactional(readOnly = true)
     public ChapterOverview getChapterOverview(UUID userId, String licenseClass) {
@@ -256,34 +257,20 @@ public class LearnerStudyProgressService {
     @Transactional
     public AnswerRecordResponse recordChapterAnswer(
             UUID userId, String licenseClass, int chapterId, int questionId,
-            String selectedAnswer, boolean isCorrect, String correctAnswer, String explanation
-    ) {
-        return recordChapterAnswer(userId, licenseClass, chapterId, questionId, selectedAnswer, isCorrect, correctAnswer, explanation, false, null);
-    }
-
-    @Transactional
-    public AnswerRecordResponse recordChapterAnswer(
-            UUID userId, String licenseClass, int chapterId, int questionId,
-            String selectedAnswer, boolean isCorrect, String correctAnswer, String explanation,
-            boolean isCritical
-    ) {
-        return recordChapterAnswer(userId, licenseClass, chapterId, questionId, selectedAnswer, isCorrect, correctAnswer, explanation, isCritical, null);
-    }
-
-    @Transactional
-    public AnswerRecordResponse recordChapterAnswer(
-            UUID userId, String licenseClass, int chapterId, int questionId,
-            String selectedAnswer, boolean isCorrect, String correctAnswer, String explanation,
-            boolean isCritical, String authorization
+            String selectedAnswer, String authorization
     ) {
         requirePositive(chapterId, "chapterId");
         requirePositive(questionId, "questionId");
-        String license = normalize(licenseClass);
-        String sanitizedAnswer = selectedAnswer == null ? "" : selectedAnswer.trim();
-        if (sanitizedAnswer.length() > 10) {
-            throw BusinessException.badRequest("selectedAnswer must be at most 10 characters");
+        if (licenseClass == null || licenseClass.isBlank() || selectedAnswer == null
+                || selectedAnswer.isBlank() || selectedAnswer.length() > 10) {
+            throw BusinessException.badRequest("License and selected answer are required");
         }
+        String license = normalize(licenseClass);
+        String sanitizedAnswer = selectedAnswer.trim().toUpperCase(Locale.ROOT);
         String bankVersion = catalogs.bankForWrite(license, authorization);
+        var verdict = practice.checkAnswer(license, bankVersion, chapterId, questionId, sanitizedAnswer, authorization);
+        boolean isCorrect = verdict.correct();
+        boolean isCritical = verdict.critical();
         OffsetDateTime now = OffsetDateTime.now();
 
         jdbc.update("""
@@ -299,10 +286,9 @@ public class LearnerStudyProgressService {
                 NOT ?
             )
             ON CONFLICT (user_id, license_class, bank_version, question_id) DO UPDATE SET
-                is_critical = CASE WHEN user_question_progress.is_critical IS TRUE THEN TRUE ELSE EXCLUDED.is_critical END,
-                critical_learned = CASE WHEN (user_question_progress.is_critical IS TRUE OR EXCLUDED.is_critical IS TRUE)
-                                        THEN TRUE
-                                        ELSE user_question_progress.critical_learned END,
+                chapter_id = EXCLUDED.chapter_id,
+                is_critical = EXCLUDED.is_critical,
+                critical_learned = EXCLUDED.critical_learned,
                 selected_answer = EXCLUDED.selected_answer,
                 is_correct = EXCLUDED.is_correct,
                 chapter_learned = true,
@@ -318,7 +304,7 @@ public class LearnerStudyProgressService {
              isCorrect);
 
         return new AnswerRecordResponse(
-                questionId, sanitizedAnswer, isCorrect, correctAnswer, explanation, formatTs(now)
+                questionId, sanitizedAnswer, isCorrect, verdict.correctAnswer(), verdict.explanation(), formatTs(now)
         );
     }
 

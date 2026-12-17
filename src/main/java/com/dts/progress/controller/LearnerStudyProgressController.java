@@ -65,15 +65,9 @@ public class LearnerStudyProgressController {
             @RequestHeader(value = "Authorization", required = false) String authorization,
             @Valid @RequestBody RecordChapterAnswerRequest body
     ) {
-        String license = body.licenseClass() != null ? body.licenseClass() : "B2";
-        String selectedAnswer = body.selectedAnswer() != null ? body.selectedAnswer() : "";
-        boolean isCorrect = Boolean.TRUE.equals(body.isCorrect());
-        String correctAnswer = body.correctAnswer() != null ? body.correctAnswer() : "";
-        boolean isCritical = Boolean.TRUE.equals(body.isCritical());
-
         return ApiResponse.ok(progressService.recordChapterAnswer(
-                user.userId(), license, chapterId, body.questionId(),
-                selectedAnswer, isCorrect, correctAnswer, body.explanation(), isCritical, authorization
+                user.userId(), body.licenseClass(), chapterId, body.questionId(),
+                body.selectedAnswer(), authorization
         ));
     }
 

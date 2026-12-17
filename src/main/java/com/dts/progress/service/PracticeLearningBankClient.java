@@ -72,6 +72,55 @@ public class PracticeLearningBankClient {
         }
     }
 
+    public AnswerCheck checkAnswer(String license, String bank, int chapterId, int questionId,
+                                   String selected, String authorization) {
+        if (authorization == null || !authorization.startsWith("Bearer ") || authorization.substring(7).isBlank()) {
+            throw BusinessException.forbidden("Missing bearer token");
+        }
+        AnswerEnvelope envelope;
+        try {
+            envelope = client.post()
+                    .uri(uri -> uri.path("/api/v1/questions/chapter/{chapter}/check-answer")
+                            .queryParam("bankVersion", bank).build(chapterId))
+                    .header("Authorization", authorization)
+                    .body(new AnswerRequest(license, questionId, selected))
+                    .retrieve().body(AnswerEnvelope.class);
+        } catch (RestClientResponseException ex) {
+            switch (ex.getStatusCode().value()) {
+                case 400 -> throw BusinessException.badRequest("Invalid question or answer for this chapter");
+                case 401, 403 -> throw BusinessException.forbidden("Cannot check chapter answer");
+                case 409 -> throw BusinessException.conflict("Question bank changed or invalid. Reload the chapter.");
+                default -> throw unavailable();
+            }
+        } catch (RestClientException ex) {
+            throw unavailable();
+        }
+        AnswerCheck result = envelope != null && envelope.success() ? envelope.data() : null;
+        if (result == null || !license.equals(result.licenseClass()) || !bank.equals(result.bankVersion())
+                || chapterId != result.chapterId() || questionId != result.questionId()
+                || !selected.equals(result.selectedAnswer()) || result.correct() == null || result.critical() == null
+                || result.correctAnswer() == null || result.correctAnswer().isBlank()
+                || result.correct() != selected.equals(result.correctAnswer())) {
+            throw unavailable();
+        }
+        return result;
+    }
+
+    private static BusinessException unavailable() {
+        return BusinessException.of("ANSWER_CHECK_UNAVAILABLE",
+                "Cannot verify chapter answer. Please retry.", HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    private record AnswerRequest(String licenseClass, int questionId, String selectedAnswer) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record AnswerCheck(String licenseClass, String bankVersion, int chapterId, int questionId,
+                              String selectedAnswer, String correctAnswer, Boolean correct,
+                              Boolean critical, String explanation) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record AnswerEnvelope(boolean success, AnswerCheck data) {}
+
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Envelope(boolean success, LearningBankCatalogResponse data) {}
 }

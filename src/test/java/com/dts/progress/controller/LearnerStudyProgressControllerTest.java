@@ -23,11 +23,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.UUID;
 
-import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -95,8 +91,7 @@ class LearnerStudyProgressControllerTest {
     void recordChapterAnswerAcceptsMinimalMobilePayload() throws Exception {
         String token = bearerToken();
         when(progressService.recordChapterAnswer(
-                eq(userId), eq("A1"), eq(1), eq(5), eq("2"),
-                eq(false), eq(""), isNull(), eq(false), eq(token)
+                eq(userId), eq("A1"), eq(1), eq(5), eq("2"), eq(token)
         )).thenReturn(new AnswerRecordResponse(5, "2", false, "", null, "2026-12-01T10:00:00Z"));
 
         mockMvc.perform(post("/api/v1/learning/chapters/1/answers")
@@ -108,9 +103,27 @@ class LearnerStudyProgressControllerTest {
                 .andExpect(jsonPath("$.data.selectedAnswer").value("2"));
 
         verify(progressService).recordChapterAnswer(
-                eq(userId), eq("A1"), eq(1), eq(5), eq("2"),
-                anyBoolean(), anyString(), isNull(), anyBoolean(), eq(token)
+                eq(userId), eq("A1"), eq(1), eq(5), eq("2"), eq(token)
         );
+    }
+
+    @Test
+    void webVerdictAndExplanationAreIgnored() throws Exception {
+        String token = bearerToken();
+        when(progressService.recordChapterAnswer(userId, "B1", 3, 701, "A", token))
+                .thenReturn(new AnswerRecordResponse(701, "A", false, "B", "From Practice", "2026-12-01T10:00:00Z"));
+        mockMvc.perform(post("/api/v1/learning/chapters/3/answers")
+                        .header("Authorization", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"licenseClass":"B1","questionId":701,"selectedAnswer":"A","isCorrect":true,
+                                "correctAnswer":"A","isCritical":false,"explanation":"Wrong"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.isCorrect").value(false))
+                .andExpect(jsonPath("$.data.correctAnswer").value("B"))
+                .andExpect(jsonPath("$.data.explanation").value("From Practice"));
+        verify(progressService).recordChapterAnswer(userId, "B1", 3, 701, "A", token);
     }
 
     @Test

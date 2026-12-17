@@ -1,25 +1,15 @@
 package com.dts.progress.dto.request;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
+// Existing web/mobile clients may still send these fields. Only Practice grades the answer.
+@JsonIgnoreProperties({"isCorrect", "correctAnswer", "explanation", "isCritical"})
 public record RecordChapterAnswerRequest(
-        @Size(max = 10, message = "licenseClass must be at most 10 characters")
-        String licenseClass,
-
-        @NotNull(message = "questionId is required")
-        @Min(value = 1, message = "questionId must be positive")
-        Integer questionId,
-
-        @Size(max = 10, message = "selectedAnswer must be at most 10 characters")
-        String selectedAnswer,
-
-        Boolean isCorrect,
-
-        String correctAnswer,
-
-        String explanation,
-
-        Boolean isCritical
+        @NotBlank @Size(max = 10) String licenseClass,
+        @NotNull @Min(1) Integer questionId,
+        @NotBlank @Size(max = 10) String selectedAnswer
 ) {}
