@@ -18,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class SimulationLearningOverviewService {
 
-    private static final String DEFAULT_BANK_VERSION = "dts-simulation-120-video-v1";
+    private static final String DEFAULT_BANK_VERSION = SimulationProgressProjectionService.MP4;
     private static final Duration CATALOG_CACHE_TTL = Duration.ofMinutes(5);
     private static final Set<String> SIMULATION_LICENSES = Set.of(
             "B", "B1", "B2", "C1", "C", "D1", "D2", "D", "BE", "C1E", "CE", "D1E", "D2E", "DE"
@@ -185,13 +185,17 @@ public class SimulationLearningOverviewService {
         if (catalogClient != null && authorization != null && authorization.startsWith("Bearer ")) {
             try {
                 SimulationCatalogResponse fetched = catalogClient.get(license, requestedBank, authorization);
+                if (fetched == null || fetched.bankVersion() == null || fetched.bankVersion().isBlank()
+                        || (requestedBank != null && !requestedBank.equals(fetched.bankVersion()))) {
+                    throw new IllegalStateException("Unavailable or mismatched simulation bank");
+                }
                 catalogCache.put(cacheKey, new CachedCatalog(fetched, Instant.now().plus(CATALOG_CACHE_TTL)));
                 return fetched;
             } catch (Exception ex) {
                 log.warn("Simulation catalog fallback for license={}, bank={}: {}", license, requestedBank, ex.getMessage());
             }
         }
-        if (cached != null) {
+        if (cached != null && (requestedBank != null || DEFAULT_BANK_VERSION.equals(cached.catalog().bankVersion()))) {
             return cached.catalog();
         }
         return new SimulationCatalogResponse(

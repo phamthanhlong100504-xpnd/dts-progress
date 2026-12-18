@@ -112,4 +112,30 @@ class InternalIngressSecurityTest {
 
         verify(simulationProjectionService).listUserProgress(userId, "dts-simulation-120-video-v1");
     }
+
+    @Test
+    void bothMp4RoutesRequireInternalKey() throws Exception {
+        String path = "/internal/v1/practice/simulation-progress/mp4-v2";
+        mockMvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get(path + "/marked-users"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void validMp4QueriesAndSnapshotsAreAuthorizedByTheInternalKey() throws Exception {
+        UUID user = UUID.randomUUID();
+        String path = "/internal/v1/practice/simulation-progress/mp4-v2";
+        when(simulationProjectionService.markedUsers(null)).thenReturn(List.of(user));
+        mockMvc.perform(get(path + "/marked-users").header("X-DTS-Internal-Key", "rotated-strong-secret-key"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0]").value(user.toString()));
+        when(simulationProjectionService.applySnapshot(org.mockito.ArgumentMatchers.any())).thenReturn(true);
+        mockMvc.perform(post(path).header("X-DTS-Internal-Key", "rotated-strong-secret-key")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"userId":"%s","bankVersion":"dts-simulation-120-mp4-v2",
+                         "revision":1797590000000000,"size":0,"items":[]}
+                        """.formatted(user)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.accepted").value(true));
+    }
 }

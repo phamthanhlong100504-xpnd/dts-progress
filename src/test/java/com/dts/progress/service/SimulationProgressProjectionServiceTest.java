@@ -126,4 +126,28 @@ class SimulationProgressProjectionServiceTest {
                 Instant.now()
         );
     }
+
+    @Test
+    void rejectOtherBankAndIncompleteScopesBeforeAnyWrite() {
+        var id = UUID.randomUUID();
+        var legacy = new SimulationProgressProjectionService.Snapshot(id,
+                "dts-simulation-120-video-v1", System.currentTimeMillis()*1000, 0, List.of(), null);
+        var partial = new SimulationProgressProjectionService.Snapshot(id,
+                SimulationProgressProjectionService.MP4, System.currentTimeMillis()*1000, 1, List.of(), null);
+        assertThrows(BusinessException.class, () -> service.applySnapshot(legacy));
+        assertThrows(BusinessException.class, () -> service.applySnapshot(partial));
+        verifyNoInteractions(jdbc);
+    }
+
+    @Test
+    void mp4DelayedIncrementCannotDoubleCountAReconciledAttempt() {
+        var e = completedEvent(4);
+        var mp4 = new SimulationProgressSyncEvent(e.eventId(), e.eventType(), 1, e.source(), e.eventSequence(),
+                e.userId(), "B", SimulationProgressProjectionService.MP4, e.scoringVersion(), e.manifestSha256(),
+                e.scenarioId(), e.scenarioNumber(), e.chapterId(), 4, null, e.occurredAt());
+        when(jdbc.queryForObject(contains("SELECT EXISTS"), eq(Boolean.class),
+                any(), eq(mp4.bankVersion()), eq(mp4.userId()), any())).thenReturn(true);
+        service.apply(mp4);
+        verify(jdbc, never()).update(anyString(), any(Object[].class));
+    }
 }

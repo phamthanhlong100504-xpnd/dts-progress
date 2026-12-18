@@ -110,4 +110,18 @@ class SimulationLearningOverviewServiceTest {
         SimulationLearningOverviewService service = new SimulationLearningOverviewService(mock(JdbcTemplate.class));
         assertThrows(BusinessException.class, () -> service.overview(UUID.randomUUID(), "A1", null, null));
     }
+
+    @Test
+    void outageWithoutCacheUsesV2ButExplicitHistoryKeepsItsBank() {
+        SimulationCatalogClient client = mock(SimulationCatalogClient.class);
+        when(client.get(anyString(), nullable(String.class), anyString()))
+                .thenThrow(new IllegalStateException("offline"));
+        var service = new SimulationLearningOverviewService(mock(JdbcTemplate.class), client);
+        UUID user = UUID.randomUUID();
+        var current = service.overview(user, "B", null, "Bearer test");
+        assertEquals("dts-simulation-120-mp4-v2", current.get("bankVersion"));
+        assertEquals(120, current.get("totalScenarios"));
+        String legacy = "dts-simulation-120-video-v1";
+        assertEquals(legacy, service.overview(user, "B", legacy, "Bearer test").get("bankVersion"));
+    }
 }

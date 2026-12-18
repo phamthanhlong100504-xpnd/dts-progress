@@ -14,6 +14,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -28,12 +29,8 @@ public class SimulationProgressProjectionService {
 
     private final JdbcTemplate jdbcTemplate;
 
-    @Transactional
-    public void apply(SimulationProgressSyncEvent event) {
-        validate(event);
-
-        String normalizedLicense = normalizeLicense(event.licenseClass());
-        int inserted = jdbcTemplate.update("""
+    private int recordEvent(SimulationProgressSyncEvent event, String normalizedLicense) {
+        return jdbcTemplate.update("""
                 INSERT INTO progress_event_inbox (
                     event_id, event_sequence, user_id, license_class,
                     bank_version, question_id, event_type, scenario_id
@@ -47,7 +44,167 @@ public class SimulationProgressProjectionService {
                 event.bankVersion().trim(),
                 event.eventType(),
                 event.scenarioId());
+    }
 
+    // Only MP4 v2 is owned by this protocol. The entire user/bank is one consistent read.
+    static final String MP4 = "dts-simulation-120-mp4-v2";
+    private static final String RECEIPT = "SIMULATION_V2_SNAPSHOT";
+
+    public record Snapshot(UUID userId, String bankVersion, long revision, int size,
+                           List<SimulationProgressSyncEvent.BackfillItem> items,
+                           SimulationProgressSyncEvent event) {}
+
+    private static UUID receiptId(UUID user) {
+        return UUID.nameUUIDFromBytes((MP4 + "/" + user).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    // Old and new Practice pods may overlap during rollout. Serialize the handover per learner.
+    private void lockScope(UUID user) {
+        jdbcTemplate.queryForObject("SELECT pg_advisory_xact_lock(?)",
+                (rs, n) -> true, receiptId(user).getMostSignificantBits());
+    }
+
+    private boolean ownedBySnapshot(UUID user, String bank) {
+        if (!MP4.equals(bank.trim())) return false;
+        lockScope(user);
+        return Boolean.TRUE.equals(jdbcTemplate.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM progress_event_inbox
+                 WHERE event_id=? AND bank_version=? AND user_id=? AND event_type=?)
+                """, Boolean.class, receiptId(user), MP4, user, RECEIPT));
+    }
+
+    // Recovery also needs scopes whose last local bookmark was removed before a restart.
+    @Transactional(readOnly = true)
+    public List<UUID> markedUsers(UUID after) {
+        return jdbcTemplate.queryForList("""
+                SELECT DISTINCT user_id FROM user_simulation_progress
+                 WHERE bank_version=? AND is_bookmarked
+                   AND (CAST(? AS uuid) IS NULL OR user_id > ?)
+                 ORDER BY user_id LIMIT 200
+                """, UUID.class, MP4, after, after);
+    }
+
+    @Transactional
+    public boolean applySnapshot(Snapshot s) {
+        if (s == null || !MP4.equals(s.bankVersion()) || s.userId() == null || s.items() == null
+                || s.size() != s.items().size() || s.size() > 120
+                || s.revision() < 1_000_000_000_000_000L
+                || s.revision() > (System.currentTimeMillis() + 300_000L) * 1000L) {
+            throw BusinessException.badRequest("Invalid MP4 v2 progress snapshot");
+        }
+        Set<UUID> ids = new java.util.HashSet<>();
+        Set<Integer> numbers = new java.util.HashSet<>();
+        for (var item : s.items()) {
+            validateBackfillItem(item);
+            Integer count = item.completedAttemptCount();
+            if (!s.userId().equals(item.userId()) || !MP4.equals(item.bankVersion())
+                    || !ids.add(item.scenarioId()) || !numbers.add(item.scenarioNumber())
+                    || count == null || (count > 0) != (item.bestScore() != null)
+                    || (count > 0) != (item.lastStudiedAt() != null)
+                    || item.bookmarked() == null || item.bookmarked() != (item.bookmarkedAt() != null)
+                    || (count == 0 && !item.bookmarked())) {
+                throw BusinessException.badRequest("Inconsistent MP4 v2 scenario");
+            }
+        }
+        var e = s.event();
+        if (e != null) {
+            validate(e);
+            if (!MP4.equals(e.bankVersion()) || !s.userId().equals(e.userId())) {
+                throw BusinessException.badRequest("Event outside snapshot");
+            }
+        }
+        lockScope(s.userId());
+        // A single stable inbox key fences even an empty snapshot after the last unbookmark.
+        int claimed = jdbcTemplate.update("""
+                INSERT INTO progress_event_inbox AS i
+                    (event_id, event_sequence, user_id, bank_version, event_type)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (event_id) DO UPDATE SET
+                    event_sequence=EXCLUDED.event_sequence, received_at=now()
+                WHERE i.user_id=EXCLUDED.user_id AND i.bank_version=EXCLUDED.bank_version
+                  AND i.event_type=EXCLUDED.event_type AND i.event_sequence < EXCLUDED.event_sequence
+                """, receiptId(s.userId()), s.revision(), s.userId(), MP4, RECEIPT);
+        if (claimed == 0) return false;
+        if (e != null) recordEvent(e, normalizeLicense(e.licenseClass()));
+
+        // Completed attempts are retained at source. Refuse incomplete reads instead of erasing history.
+        var current = listUserProgress(s.userId(), MP4);
+        var prior = new java.util.HashMap<UUID, SimulationProgressSummaryItem>();
+        for (var old : current) {
+            prior.put(old.scenarioId(), old);
+            if (ids.contains(old.scenarioId())) continue;
+            if (old.completedAttemptCount() > 0 || old.bestScore() != null) {
+                throw BusinessException.badRequest("Missing completed scenario in MP4 snapshot");
+            }
+            if (old.bookmarked()) {
+                jdbcTemplate.update("""
+                    UPDATE user_simulation_progress SET is_bookmarked=false, bookmarked_at=NULL,
+                        bookmark_version=?, updated_at=now()
+                    WHERE user_id=? AND bank_version=? AND scenario_id=? AND is_bookmarked
+                    """, s.revision(), s.userId(), MP4, old.scenarioId());
+            }
+        }
+        for (var item : s.items()) {
+            var old = prior.get(item.scenarioId());
+            if (old != null && ((old.bestScore() != null && (item.bestScore() == null
+                    || old.bestScore() > item.bestScore())) || (old.lastStudiedAt() != null
+                    && (item.lastStudiedAt() == null || old.lastStudiedAt().isAfter(item.lastStudiedAt()))))) {
+                throw BusinessException.badRequest("Older completed scenario in MP4 snapshot");
+            }
+            if (old == null || !sameProgress(old, item)) writeScenario(item, s.revision());
+        }
+        return true;
+    }
+
+    // A history sweep should not issue 120 upserts when nothing changed.
+    private static boolean sameProgress(SimulationProgressSummaryItem old, SimulationProgressSyncEvent.BackfillItem i) {
+        return old.scenarioNumber() == i.scenarioNumber() && old.chapterId() == i.chapterId()
+                && Objects.equals(old.scoringVersion(), i.scoringVersion())
+                && Objects.equals(old.manifestSha256(), i.manifestSha256())
+                && Objects.equals(old.bestScore(), i.bestScore())
+                && old.completedAttemptCount() == i.completedAttemptCount()
+                && old.needsReview() == (i.bestScore() != null && i.bestScore() < 5)
+                && old.bookmarked() == i.bookmarked()
+                && Objects.equals(old.bookmarkedAt(), i.bookmarkedAt())
+                && Objects.equals(old.lastStudiedAt(), i.lastStudiedAt());
+    }
+
+    private void writeScenario(SimulationProgressSyncEvent.BackfillItem i, long revision) {
+        jdbcTemplate.update("""
+            INSERT INTO user_simulation_progress AS p (
+                user_id,bank_version,scenario_id,scenario_number,chapter_id,scoring_version,manifest_sha256,
+                last_license_class,best_score,completed_attempt_count,needs_review,is_bookmarked,
+                bookmarked_at,last_studied_at,progress_version,bookmark_version)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT (user_id,bank_version,scenario_id) DO UPDATE SET
+                scenario_number=excluded.scenario_number, chapter_id=excluded.chapter_id,
+                scoring_version=excluded.scoring_version, manifest_sha256=excluded.manifest_sha256,
+                last_license_class=coalesce(excluded.last_license_class,p.last_license_class),
+                best_score=excluded.best_score, completed_attempt_count=excluded.completed_attempt_count,
+                needs_review=excluded.needs_review, is_bookmarked=excluded.is_bookmarked,
+                bookmarked_at=excluded.bookmarked_at,last_studied_at=excluded.last_studied_at,
+                progress_version=excluded.progress_version, bookmark_version=excluded.bookmark_version,updated_at=now()
+            WHERE (p.scenario_number,p.chapter_id,p.scoring_version,p.manifest_sha256,p.last_license_class,
+                   p.best_score,p.completed_attempt_count,p.needs_review,p.is_bookmarked,p.bookmarked_at,p.last_studied_at)
+              IS DISTINCT FROM
+                  (excluded.scenario_number,excluded.chapter_id,excluded.scoring_version,excluded.manifest_sha256,
+                   coalesce(excluded.last_license_class,p.last_license_class),excluded.best_score,
+                   excluded.completed_attempt_count,excluded.needs_review,excluded.is_bookmarked,
+                   excluded.bookmarked_at,excluded.last_studied_at)
+            """, i.userId(), MP4, i.scenarioId(), i.scenarioNumber(), i.chapterId(), i.scoringVersion(),
+                i.manifestSha256(), normalizeLicense(i.lastLicenseClass()), i.bestScore(), i.completedAttemptCount(),
+                i.bestScore() != null && i.bestScore() < 5, i.bookmarked(),
+                i.bookmarkedAt() == null ? null : Timestamp.from(i.bookmarkedAt()),
+                i.lastStudiedAt() == null ? null : Timestamp.from(i.lastStudiedAt()), revision, revision);
+    }
+
+    @Transactional
+    public void apply(SimulationProgressSyncEvent event) {
+        validate(event);
+
+        String normalizedLicense = normalizeLicense(event.licenseClass());
+        if (ownedBySnapshot(event.userId(), event.bankVersion())) return;
+        int inserted = recordEvent(event, normalizedLicense);
         if (inserted == 0) {
             return;
         }
@@ -69,6 +226,7 @@ public class SimulationProgressProjectionService {
         int applied = 0;
         for (SimulationProgressSyncEvent.BackfillItem item : items) {
             validateBackfillItem(item);
+            if (ownedBySnapshot(item.userId(), item.bankVersion())) continue;
             int completedCount = item.completedAttemptCount() != null ? item.completedAttemptCount() : 0;
             Integer bestScore = item.bestScore();
             boolean hasCompleted = completedCount > 0 && bestScore != null;

@@ -104,6 +104,27 @@ public class PracticeQuestionProgressIngressController {
         return ApiResponse.ok(progressService.getChapterOverview(userId, licenseClass));
     }
 
+    @PostMapping("/simulation-progress/mp4-v2")
+    public ApiResponse<Map<String, Boolean>> simulationSnapshot(
+            @RequestHeader(value = "X-DTS-Internal-Key", required = false) String key,
+            @RequestBody String body) {
+        internalKeyValidator.validate(key);
+        try {
+            var snapshot = objectMapper.readValue(body, SimulationProgressProjectionService.Snapshot.class);
+            return ApiResponse.ok(Map.of("accepted", simulationProjectionService.applySnapshot(snapshot)));
+        } catch (JsonProcessingException ex) {
+            throw BusinessException.badRequest("Invalid simulation snapshot");
+        }
+    }
+
+    @GetMapping("/simulation-progress/mp4-v2/marked-users")
+    public ApiResponse<List<UUID>> markedSimulationUsers(
+            @RequestHeader(value = "X-DTS-Internal-Key", required = false) String key,
+            @RequestParam(value = "after", required = false) UUID after) {
+        internalKeyValidator.validate(key);
+        return ApiResponse.ok(simulationProjectionService.markedUsers(after));
+    }
+
     @PostMapping("/simulation-progress")
     public ApiResponse<Map<String, Boolean>> receiveSimulationProgress(
             @RequestHeader(value = "X-DTS-Internal-Key", required = false) String providedKey,
