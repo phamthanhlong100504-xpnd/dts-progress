@@ -194,4 +194,16 @@ class QuestionLearningProjectionServiceUnitTest {
 
         assertThrows(BusinessException.class, () -> service.apply(invalid));
     }
+
+    @Test
+    void examMissCannotSupplyAChapterAnswer() {
+        var service = new QuestionLearningProjectionService(jdbcTemplate);
+        var now = Instant.now();
+        var mixed = new PracticeQuestionProgressEvent(
+                UUID.randomUUID(), "QUESTION_PROGRESS_CHANGED", 1, "dts-practice",
+                now.toEpochMilli(), UUID.randomUUID(), "B", "dts-2026-600-v1",
+                601, 1, false, "REVIEW", null, true, now, "D", false, "D");
+        assertThrows(BusinessException.class, () -> service.apply(mixed));
+        org.mockito.Mockito.verifyNoInteractions(jdbcTemplate);
+    }
 }

@@ -55,6 +55,15 @@ public class PracticeQuestionProgressIngressController {
         return ApiResponse.ok(Map.of("accepted", true));
     }
 
+    @GetMapping("/users/{userId}/question-events")
+    public ApiResponse<List<UUID>> receipts(
+            @RequestHeader(value = "X-DTS-Internal-Key", required = false) String providedKey,
+            @PathVariable UUID userId, @RequestParam String licenseClass,
+            @RequestParam String bankVersion, @RequestParam List<UUID> ids) {
+        internalKeyValidator.validate(providedKey);
+        return ApiResponse.ok(projectionService.received(userId, licenseClass, bankVersion, ids));
+    }
+
     @GetMapping("/users/{userId}/wrong-questions")
     public ApiResponse<List<LearnerProgressModels.WrongItem>> getWrongQuestions(
             @RequestHeader(value = "X-DTS-Internal-Key", required = false) String providedKey,

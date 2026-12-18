@@ -9,12 +9,29 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 
 @Service
 @RequiredArgsConstructor
 public class QuestionLearningProjectionService {
 
     private final JdbcTemplate jdbcTemplate;
+
+    @Transactional(readOnly = true)
+    public List<UUID> received(UUID user, String license, String bank, List<UUID> ids) {
+        if (ids == null || ids.isEmpty() || ids.size() > 50) {
+            throw BusinessException.badRequest("Expected 1 to 50 event IDs");
+        }
+        return new NamedParameterJdbcTemplate(jdbcTemplate).queryForList("""
+                SELECT event_id FROM progress_event_inbox
+                WHERE event_id IN (:ids) AND event_type = 'QUESTION_PROGRESS_CHANGED'
+                  AND user_id = :user AND license_class = :license AND bank_version = :bank
+                """, new MapSqlParameterSource().addValue("ids", ids).addValue("user", user)
+                .addValue("license", license).addValue("bank", bank), UUID.class);
+    }
 
     @Transactional
     public void apply(PracticeQuestionProgressEvent event) {
@@ -47,7 +64,11 @@ public class QuestionLearningProjectionService {
             throw BusinessException.badRequest("selectedAnswer must be at most 10 characters");
         }
         Boolean isCorrect = event.isCorrect();
-        boolean recordWrongSnapshot = sanitizedAnswer != null && Boolean.FALSE.equals(isCorrect);
+        // The chapter overview counts selected_answer. An exam-only miss belongs
+        // exclusively in the review snapshot and must not increase that count.
+        String wrongAnswer = event.examWrongAnswer() == null
+                ? (Boolean.FALSE.equals(isCorrect) ? sanitizedAnswer : null)
+                : event.examWrongAnswer().trim();
         boolean clearReview = review && Boolean.FALSE.equals(event.needsReview());
         boolean flagReview = Boolean.TRUE.equals(event.needsReview());
         long reviewVersion = (review || flagReview) ? event.eventSequence() : 0L;
@@ -72,7 +93,13 @@ public class QuestionLearningProjectionService {
                         THEN (user_question_progress.critical_learned OR EXCLUDED.critical_learned)
                         ELSE user_question_progress.critical_learned END,
                     needs_review = CASE
-                        WHEN EXCLUDED.review_version > user_question_progress.review_version
+                        WHEN EXCLUDED.review_version > 0
+                         AND (EXCLUDED.review_version > user_question_progress.review_version
+                              OR (EXCLUDED.review_version = user_question_progress.review_version
+                                  AND EXCLUDED.last_reviewed_at > user_question_progress.last_reviewed_at))
+                         AND COALESCE(EXCLUDED.last_reviewed_at, EXCLUDED.last_studied_at)
+                             >= COALESCE(GREATEST(user_question_progress.last_reviewed_at,
+                                                 user_question_progress.last_wrong_at), '-infinity'::timestamptz)
                         THEN CASE
                             WHEN ? THEN FALSE
                             WHEN ? THEN TRUE
@@ -86,7 +113,7 @@ public class QuestionLearningProjectionService {
                                       EXCLUDED.last_studied_at)
                         ELSE user_question_progress.last_studied_at END,
                     last_reviewed_at = CASE
-                        WHEN EXCLUDED.review_version > user_question_progress.review_version
+                        WHEN EXCLUDED.review_version >= user_question_progress.review_version
                         THEN GREATEST(user_question_progress.last_reviewed_at,
                                       EXCLUDED.last_reviewed_at)
                         ELSE user_question_progress.last_reviewed_at END,
@@ -95,7 +122,11 @@ public class QuestionLearningProjectionService {
                          AND (EXCLUDED.chapter_version > user_question_progress.chapter_version
                               OR EXCLUDED.critical_version > user_question_progress.critical_version
                               OR EXCLUDED.review_version > user_question_progress.review_version
+                              OR (EXCLUDED.review_version = user_question_progress.review_version
+                                  AND EXCLUDED.last_reviewed_at > user_question_progress.last_reviewed_at)
                               OR user_question_progress.selected_answer IS NULL)
+                         AND EXCLUDED.last_answered_at >= COALESCE(user_question_progress.last_answered_at,
+                                                                    '-infinity'::timestamptz)
                         THEN EXCLUDED.selected_answer
                         ELSE user_question_progress.selected_answer END,
                     is_correct = CASE
@@ -104,7 +135,11 @@ public class QuestionLearningProjectionService {
                          AND (EXCLUDED.chapter_version > user_question_progress.chapter_version
                               OR EXCLUDED.critical_version > user_question_progress.critical_version
                               OR EXCLUDED.review_version > user_question_progress.review_version
+                              OR (EXCLUDED.review_version = user_question_progress.review_version
+                                  AND EXCLUDED.last_reviewed_at > user_question_progress.last_reviewed_at)
                               OR user_question_progress.is_correct IS NULL)
+                         AND EXCLUDED.last_answered_at >= COALESCE(user_question_progress.last_answered_at,
+                                                                    '-infinity'::timestamptz)
                         THEN EXCLUDED.is_correct
                         ELSE user_question_progress.is_correct END,
                     last_answered_at = CASE
@@ -112,33 +147,33 @@ public class QuestionLearningProjectionService {
                          AND (EXCLUDED.chapter_version > user_question_progress.chapter_version
                               OR EXCLUDED.critical_version > user_question_progress.critical_version
                               OR EXCLUDED.review_version > user_question_progress.review_version
+                              OR (EXCLUDED.review_version = user_question_progress.review_version
+                                  AND EXCLUDED.last_reviewed_at > user_question_progress.last_reviewed_at)
                               OR user_question_progress.last_answered_at IS NULL)
+                         AND EXCLUDED.last_answered_at >= COALESCE(user_question_progress.last_answered_at,
+                                                                    '-infinity'::timestamptz)
                         THEN COALESCE(EXCLUDED.last_answered_at, user_question_progress.last_answered_at)
                         ELSE user_question_progress.last_answered_at END,
                     last_wrong_answer = CASE
-                        WHEN EXCLUDED.last_wrong_answer IS NOT NULL
-                         AND (EXCLUDED.chapter_version > user_question_progress.chapter_version
-                              OR EXCLUDED.critical_version > user_question_progress.critical_version
-                              OR EXCLUDED.review_version > user_question_progress.review_version
-                              OR user_question_progress.last_wrong_answer IS NULL)
+                        WHEN EXCLUDED.last_wrong_at > COALESCE(user_question_progress.last_wrong_at,
+                                                               '-infinity'::timestamptz)
                         THEN EXCLUDED.last_wrong_answer
                         ELSE user_question_progress.last_wrong_answer END,
-                    last_wrong_at = CASE
-                        WHEN EXCLUDED.last_wrong_at IS NOT NULL
-                         AND (EXCLUDED.chapter_version > user_question_progress.chapter_version
-                              OR EXCLUDED.critical_version > user_question_progress.critical_version
-                              OR EXCLUDED.review_version > user_question_progress.review_version
-                              OR user_question_progress.last_wrong_at IS NULL)
-                        THEN GREATEST(user_question_progress.last_wrong_at, EXCLUDED.last_wrong_at)
-                        ELSE user_question_progress.last_wrong_at END,
+                    last_wrong_at = GREATEST(user_question_progress.last_wrong_at, EXCLUDED.last_wrong_at),
                     chapter_version = GREATEST(user_question_progress.chapter_version,
                                                EXCLUDED.chapter_version),
                     critical_version = GREATEST(user_question_progress.critical_version,
                                                 EXCLUDED.critical_version),
                     review_version = GREATEST(user_question_progress.review_version,
                                               EXCLUDED.review_version),
-                    chapter_id = EXCLUDED.chapter_id,
-                    is_critical = EXCLUDED.is_critical
+                    chapter_id = CASE WHEN COALESCE(EXCLUDED.last_reviewed_at, EXCLUDED.last_studied_at)
+                            >= COALESCE(GREATEST(user_question_progress.last_reviewed_at,
+                                                 user_question_progress.last_answered_at), '-infinity'::timestamptz)
+                        THEN EXCLUDED.chapter_id ELSE user_question_progress.chapter_id END,
+                    is_critical = CASE WHEN COALESCE(EXCLUDED.last_reviewed_at, EXCLUDED.last_studied_at)
+                            >= COALESCE(GREATEST(user_question_progress.last_reviewed_at,
+                                                 user_question_progress.last_answered_at), '-infinity'::timestamptz)
+                        THEN EXCLUDED.is_critical ELSE user_question_progress.is_critical END
                 """,
                 event.userId(), event.licenseClass(), event.bankVersion(),
                 event.questionId(), event.chapterId(), event.critical(),
@@ -153,8 +188,8 @@ public class QuestionLearningProjectionService {
                 sanitizedAnswer,
                 isCorrect,
                 sanitizedAnswer != null ? studiedAt : null,
-                recordWrongSnapshot ? sanitizedAnswer : null,
-                recordWrongSnapshot ? studiedAt : null,
+                wrongAnswer,
+                wrongAnswer != null ? studiedAt : null,
                 clearReview,
                 flagReview
         );
@@ -172,6 +207,11 @@ public class QuestionLearningProjectionService {
                 || event.questionId() == null || event.questionId() <= 0
                 || event.chapterId() == null || event.chapterId() <= 0
                 || event.critical() == null || event.studiedAt() == null
+                || (event.examWrongAnswer() != null
+                    && (!"REVIEW".equals(event.dimension()) || !Boolean.TRUE.equals(event.needsReview())
+                        || event.selectedAnswer() != null || event.isCorrect() != null
+                        || event.examWrongAnswer().isBlank() || event.examWrongAnswer().length() > 10
+                        || event.eventSequence() != event.studiedAt().toEpochMilli()))
                 || !("CHAPTER".equals(event.dimension())
                      || "CRITICAL".equals(event.dimension())
                      || "REVIEW".equals(event.dimension()))
